@@ -2,6 +2,8 @@
 
 The LXMF adapter for MEDRE.
 
+Use the [LXMF setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/lxmf.md) to prepare and test the connection.
+
 ## Install
 
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
@@ -33,7 +35,6 @@ locations when `reticulum_config_dir` is omitted:
 adapters:
   lxmf:
     relay:
-      adapter_kind: real
       connection_type: reticulum
       storage_path: /private/medre/lxmf/relay
 routes: {}
