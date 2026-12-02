@@ -39,11 +39,16 @@ MUST be preserved at each level.
 
 ## Visible prefix surface
 
-The visible attribution template is the `relay_prefix` configuration key,
-rendered through core's shared relay-prefix formatter. An empty string MUST
-disable the prefix; the MEDRE metadata envelope remains the authoritative
-provenance source either way. Prefix presentation MUST NOT rewrite canonical
-sender metadata.
+The visible attribution control is the `relay_prefix` configuration key
+(`str | None`, default `None`), rendered through core's shared relay-prefix
+formatter. When unset (`None`), the renderer composes origin-code attribution
+through `format_default_relay_prefix`: `[{origin_code}] {sender}/{origin_label}: `
+for known foreign origins with a resolved label, `[{origin_code}] {sender}: `
+when no label resolves, and `{sender}: ` for same-transport or unknown origins.
+An empty string (`""`) MUST disable the prefix and omit `relay_prefix_*`
+metadata; the MEDRE metadata envelope remains the authoritative provenance
+source either way. Prefix presentation MUST NOT rewrite canonical sender
+metadata or modify `bridge_context`.
 
 LXMF is a radio transport, and constrained client displays are the affordance
 that motivates truncation. The label variables `sender`, `sender_short`, and
@@ -55,3 +60,7 @@ is not declared truncatable for this transport is rejected during configuration
 validation — the
 fixed-width `sender_id` source hash is deliberately left undeclared. The
 shared relay-prefix formatter specification defines the full contract.
+
+Attribution applies to prepared body text. A message with an empty body
+keeps its empty content field. When either text budget would remove every
+complete code point of a nonempty body, the renderer MUST refuse the send.

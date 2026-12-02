@@ -81,7 +81,7 @@ class TestLxmfPipelineIntegration:
         )
 
         result = await rp.render(event, "lxmf_node")
-        assert result.payload["content"] == "hello"
+        assert result.payload["content"] == f"{'ab' * 16}: hello"
         assert result.metadata["renderer"] == "lxmf"
 
     async def test_text_renderer_fallback_for_non_lxmf(self) -> None:

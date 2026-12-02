@@ -393,9 +393,10 @@ class TestLxmfConfigDefaultChannelType:
 # --- relay_prefix validation ---
 
 
-def test_relay_prefix_default_is_empty_string() -> None:
+def test_relay_prefix_default_is_none() -> None:
     config = LxmfConfig(adapter_id="lxmf-1")
-    assert config.relay_prefix == ""
+    assert config.relay_prefix is None
+    assert config.validate().relay_prefix is None
 
 
 def test_relay_prefix_empty_string_is_valid() -> None:
@@ -418,7 +419,7 @@ def test_relay_prefix_bool_true_rejected() -> None:
     )
     with pytest.raises(
         LxmfConfigError,
-        match="relay_prefix must be a string, not a boolean",
+        match="relay_prefix must be a string or None, not a boolean",
     ):
         config.validate()
 
@@ -430,7 +431,7 @@ def test_relay_prefix_bool_false_rejected() -> None:
     )
     with pytest.raises(
         LxmfConfigError,
-        match="relay_prefix must be a string, not a boolean",
+        match="relay_prefix must be a string or None, not a boolean",
     ):
         config.validate()
 
@@ -442,21 +443,17 @@ def test_relay_prefix_int_rejected() -> None:
     )
     with pytest.raises(
         LxmfConfigError,
-        match="relay_prefix must be a string, got int",
+        match="relay_prefix must be a string or None, got int",
     ):
         config.validate()
 
 
-def test_relay_prefix_none_rejected() -> None:
+def test_relay_prefix_none_is_valid() -> None:
     config = LxmfConfig(
         adapter_id="lxmf-1",
-        relay_prefix=None,  # type: ignore[arg-type]
+        relay_prefix=None,
     )
-    with pytest.raises(
-        LxmfConfigError,
-        match="relay_prefix must be a string, got NoneType",
-    ):
-        config.validate()
+    assert config.validate().relay_prefix is None
 
 
 # --- origin_label validation ---

@@ -575,6 +575,7 @@ async def _run_relation(base: Path) -> RelationResult:
 
         from medre.adapters.lxmf.adapter import LxmfAdapter
         from medre.adapters.lxmf.renderer import LxmfRenderer
+        from medre.config.adapters.lxmf import LxmfConfig
 
         adapter = LxmfAdapter(
             _relation_config(base, "a", "medre-relation-a", announce_interval=0),
@@ -625,7 +626,14 @@ async def _run_relation(base: Path) -> RelationResult:
             ),
         )
 
-        renderer = LxmfRenderer(metadata_embedding=True)
+        renderer = LxmfRenderer(
+            metadata_embedding=True,
+            configs={
+                "lxmf-relation-a": LxmfConfig(
+                    adapter_id="lxmf-relation-a", relay_prefix=""
+                )
+            },
+        )
         rendered = await renderer.render(
             event,
             RenderingContext(
