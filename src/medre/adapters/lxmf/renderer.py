@@ -55,6 +55,7 @@ from medre.core.rendering.attribution import (
     TRUNCATABLE_RELAY_LABELS,
     RelayAttribution,
     format_checked_relay_prefix,
+    format_default_relay_prefix,
     resolve_relay_attribution,
 )
 from medre.core.rendering.bridge_context import build_bridge_context
@@ -189,6 +190,9 @@ class LxmfRenderer:
         # Determine fallback behaviour early — controls envelope relations
         is_fallback = ctx.delivery_strategy == "fallback_text"
 
+        if is_fallback:
+            text = compose_relation_text(event, text)
+
         # Build fields dict with optional MEDRE envelope.
         # Under fallback_text, relations are degraded to inline text only;
         # the envelope carries an empty relations list to avoid duplicating
@@ -197,7 +201,7 @@ class LxmfRenderer:
         prefix_template = self._resolve_prefix_template(ctx)
         attr = (
             self._extract_attribution_with_source(event, ctx)
-            if self._metadata_embedding or prefix_template
+            if self._metadata_embedding or (text and prefix_template != "")
             else None
         )
 
@@ -219,36 +223,38 @@ class LxmfRenderer:
                 ),
             )
 
-        if is_fallback:
-            text = compose_relation_text(event, text)
-
         # Optional human-readable relay prefix.  Resolved from target
         # adapter config (target-aware). Extracted from event
         # attribution and formatted via the shared prefix formatter.
         # The prefix is for human readability only — the MEDRE metadata
         # envelope in fields carries provenance claims, not identity authority.
         prefix_meta: dict[str, object] = {}
-        if prefix_template and attr is not None:
-            prefix_result = format_checked_relay_prefix(
-                prefix_template, attr, truncatable=TRUNCATABLE_RELAY_LABELS
-            )
+        rendered_prefix = ""
+        has_body = bool(text)
+        if has_body and prefix_template != "" and attr is not None:
+            if prefix_template is None:
+                prefix_result = format_default_relay_prefix(
+                    attr, target_platform=self._PLATFORM
+                )
+            else:
+                prefix_result = format_checked_relay_prefix(
+                    prefix_template, attr, truncatable=TRUNCATABLE_RELAY_LABELS
+                )
             if prefix_result.formatting_error:
                 raise ValueError(
                     f"Invalid relay_prefix: {prefix_result.formatting_error}"
                 )
-            text = prefix_result.rendered_prefix + text
-            prefix_meta["relay_prefix_template"] = prefix_result.template_used
-            prefix_meta["relay_prefix_rendered"] = prefix_result.rendered_prefix
-            prefix_meta["relay_prefix_variables_used"] = prefix_result.variables_used
-            prefix_meta["relay_prefix_missing_variables"] = (
-                prefix_result.missing_variables
-            )
-            prefix_meta["relay_prefix_unknown_variables"] = (
-                prefix_result.unknown_variables
-            )
-            prefix_meta["relay_prefix_formatting_error"] = (
-                prefix_result.formatting_error
-            )
+            rendered_prefix = prefix_result.rendered_prefix
+            text = rendered_prefix + text
+            if prefix_result.template_used:
+                prefix_meta = {
+                    "relay_prefix_template": prefix_result.template_used,
+                    "relay_prefix_rendered": rendered_prefix,
+                    "relay_prefix_variables_used": prefix_result.variables_used,
+                    "relay_prefix_missing_variables": prefix_result.missing_variables,
+                    "relay_prefix_unknown_variables": prefix_result.unknown_variables,
+                    "relay_prefix_formatting_error": prefix_result.formatting_error,
+                }
 
         # Enforce character budget declared in adapter capabilities
         # (max_text_chars=16384 by default).  Record original length
@@ -259,6 +265,8 @@ class LxmfRenderer:
             text, truncated = _truncate_text(text, max_text_chars=ctx.max_text_chars)
         text, byte_truncated, _, _ = truncate_text_bytes(text, ctx.max_text_bytes)
         truncated = truncated or byte_truncated
+        if has_body and len(text) <= len(rendered_prefix):
+            raise ValueError("LXMF text budget leaves no room for the message body")
 
         # Destination addressing — one authority with a documented
         # precedence (routing-delivery §2.4, transport-profiles/lxmf):
@@ -305,12 +313,12 @@ class LxmfRenderer:
     # Prefix resolution helpers
     # ------------------------------------------------------------------
 
-    def _resolve_prefix_template(self, ctx: RenderingContext) -> str:
+    def _resolve_prefix_template(self, ctx: RenderingContext) -> str | None:
         """Resolve the relay prefix template for the target adapter.
 
         Looks up the target adapter in the configs mapping and returns
         its ``relay_prefix``. Missing target configuration resolves to
-        an empty prefix.
+        ``None`` (the composed default).
 
         Parameters
         ----------
@@ -319,14 +327,15 @@ class LxmfRenderer:
 
         Returns
         -------
-        str
-            The prefix template string (may be empty).
+        str | None
+            ``None`` for the composed default, ``""`` to disable attribution,
+            or a custom template string.
         """
         if self._configs:
             adapter_config = self._configs.get(ctx.target_adapter)
             if adapter_config is not None:
-                return getattr(adapter_config, "relay_prefix", "")
-        return ""
+                return getattr(adapter_config, "relay_prefix", None)
+        return None
 
     def _extract_attribution_with_source(
         self,

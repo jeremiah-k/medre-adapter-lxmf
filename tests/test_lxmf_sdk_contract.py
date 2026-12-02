@@ -199,6 +199,53 @@ def test_opportunistic_pack_respects_the_encrypted_packet_boundary(
     assert message.content == b"x" * size
 
 
+@pytest.mark.parametrize(
+    ("prefix", "expected_prefix", "method"),
+    [("", "", "OPPORTUNISTIC"), (None, "[MA] River: ", "DIRECT")],
+)
+async def test_composed_attribution_counts_toward_native_packet_budget(
+    sample_event, prefix, expected_prefix, method
+):
+    from medre.core.rendering import RenderingContext
+    from medre.core.rendering.attribution import RelayAttribution
+    from msgspec.structs import replace
+
+    from medre.adapters.lxmf.renderer import LxmfRenderer
+    from medre.config.adapters.lxmf import LxmfConfig
+
+    lxmf, rns = _load_sdks()
+    config = LxmfConfig(adapter_id="lxmf-contract", relay_prefix=prefix)
+    renderer = LxmfRenderer(
+        configs={config.adapter_id: config}, metadata_embedding=False
+    )
+    body = "x" * 280
+    result = await renderer.render(
+        replace(sample_event, payload={"text": body}),
+        RenderingContext(
+            target_adapter=config.adapter_id,
+            target_platform="lxmf",
+            delivery_strategy="direct",
+            source_attribution=RelayAttribution(
+                source_platform="matrix",
+                source_sender_label="River",
+            ),
+        ),
+    )
+    destination = _destination_stub(rns, 0x11)
+    destination.type = rns.Destination.SINGLE
+    source = _destination_stub(rns, 0x22)
+    source.sign = rns.Identity().sign
+    message = lxmf.LXMessage(
+        destination,
+        source,
+        result.payload["content"],
+        desired_method=lxmf.LXMessage.OPPORTUNISTIC,
+    )
+    message.pack()
+    assert message.method == getattr(lxmf.LXMessage, method)
+    assert message.content == (expected_prefix + body).encode()
+
+
 async def test_rendered_title_and_envelope_count_toward_opportunistic_fallback(
     sample_event,
 ) -> None:
@@ -208,10 +255,16 @@ async def test_rendered_title_and_envelope_count_toward_opportunistic_fallback(
 
     from medre.adapters.lxmf.fields import FIELD_MEDRE_ENVELOPE, LXMF_NAMESPACE
     from medre.adapters.lxmf.renderer import LxmfRenderer
+    from medre.config.adapters.lxmf import LxmfConfig
 
     lxmf, rns = _load_sdks()
     event = replace(sample_event, payload={"body": "x" * 200, "title": "reply title"})
-    rendered = await LxmfRenderer(metadata_embedding=True).render(
+    rendered = await LxmfRenderer(
+        metadata_embedding=True,
+        configs={
+            "lxmf-contract": LxmfConfig(adapter_id="lxmf-contract", relay_prefix="")
+        },
+    ).render(
         event,
         RenderingContext(
             target_adapter="lxmf-contract",

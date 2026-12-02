@@ -119,14 +119,19 @@ class LxmfConfig:
         ``600`` (10 minutes).  Only used in non-fake connection modes —
         fake mode never creates network-visible announces.
     relay_prefix:
-        Optional template string for human-readable relay attribution
-        prefix prepended to outbound LXMF message body text.  Uses
-        ``{placeholder}`` syntax resolved by the shared
-        :func:`~medre.core.rendering.attribution.format_relay_prefix`
-        formatter against extracted relay attribution data.  Default
-        ``""`` (no prefix).  The prefix is for human readability only;
-        the MEDRE metadata envelope remains the authoritative provenance
-        source.
+        Relay prefix control for human-readable attribution prepended to
+        outbound LXMF message body text.  Unset (``None``, the default)
+        composes cross-transport origin-code attribution
+        (``[{origin_code}] {sender}/{origin_label}: ``, omitting
+        ``/{origin_label}`` when no label resolved and rendering
+        ``{sender}: `` for same-transport or unknown origins) via
+        :func:`~medre.core.rendering.attribution.format_default_relay_prefix`.
+        An explicit empty string (``""``) disables attribution.  Any other
+        string is a strict custom template resolved by
+        :func:`~medre.core.rendering.attribution.format_checked_relay_prefix`
+        against extracted relay attribution data.  The prefix is for human
+        readability only; the MEDRE metadata envelope remains the
+        authoritative provenance source.
     """
 
     adapter_id: str
@@ -143,7 +148,7 @@ class LxmfConfig:
     reticulum_config_dir: str | None = None
     storage_path: str | None = None
     announce_interval_seconds: float = 600.0
-    relay_prefix: str = ""
+    relay_prefix: str | None = None
 
     def validate(self) -> Self:
         """Validate the configuration and return *self* for chaining.
@@ -304,10 +309,12 @@ class LxmfConfig:
 
         # --- relay_prefix ---
         if isinstance(self.relay_prefix, bool):
-            raise LxmfConfigError("relay_prefix must be a string, not a boolean")
-        if not isinstance(self.relay_prefix, str):
             raise LxmfConfigError(
-                f"relay_prefix must be a string, "
+                "relay_prefix must be a string or None, not a boolean"
+            )
+        if self.relay_prefix is not None and not isinstance(self.relay_prefix, str):
+            raise LxmfConfigError(
+                f"relay_prefix must be a string or None, "
                 f"got {type(self.relay_prefix).__name__}"
             )
 

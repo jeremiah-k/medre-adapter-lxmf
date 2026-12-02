@@ -57,7 +57,11 @@ def source_event(payload=None, relations=()):
 
 
 def renderer(**kwargs):
-    """Resolve the source platform and origin without requiring a visible relay prefix."""
+    """Resolve the source platform and origin with visible relay prefix disabled."""
+    kwargs.setdefault(
+        "configs",
+        {"lxmf-out": LxmfConfig(adapter_id="lxmf-out", relay_prefix="")},
+    )
     return LxmfRenderer(
         source_attribution={
             "radio-east": SimpleNamespace(
