@@ -134,18 +134,22 @@ def test_rns_recovers_connections_without_replacing_the_medre_router(
     }
 
 
-@pytest.mark.parametrize("discoverable", [False, True])
-def test_discoverability_selects_static_identity_without_enabling_transport(
+@pytest.mark.parametrize(
+    ("discoverable", "static_identity"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_discoverability_requires_explicit_static_identity_without_transport(
     tmp_path: Path,
     discoverable: bool,
+    static_identity: bool,
 ) -> None:
-    """Real RNS configuration preserves discovery identity without enabling routing."""
+    """Discovery never silently changes a non-routing instance's identity policy."""
     config_dir = tmp_path / "reticulum"
     config_dir.mkdir()
     (config_dir / "config").write_text(
         "[reticulum]\n"
         "enable_transport = No\n"
-        "static_transport_identity = No\n"
+        f"static_transport_identity = {'Yes' if static_identity else 'No'}\n"
         "share_instance = No\n"
         "[logging]\n"
         "loglevel = 0\n"
@@ -166,6 +170,8 @@ def test_discoverability_selects_static_identity_without_enabling_transport(
         "'routing': RNS.Reticulum.transport_enabled(), "
         "'online': any(i.name == 'loopback-discovery' and i.online "
         "for i in RNS.Transport.interfaces), "
+        "'discoverable': any(i.name == 'loopback-discovery' and i.discoverable "
+        "for i in RNS.Transport.interfaces), "
         "'identity': RNS.Transport.identity.hash.hex()}))\n"
     )
     home = tmp_path / "home"
@@ -182,11 +188,12 @@ def test_discoverability_selects_static_identity_without_enabling_transport(
         )
         assert completed.returncode == 0, completed.stdout + completed.stderr
         result = json.loads(completed.stdout)
-        assert result["static"] is discoverable
+        assert result["static"] is static_identity
+        assert result["discoverable"] is (discoverable and static_identity)
         assert result["routing"] is False
         assert result["online"] is True, "loopback interface was not constructed"
         identities.append(result["identity"])
-    if discoverable:
+    if static_identity:
         assert identities[0] == identities[1], "advertising identity changed on restart"
     else:
         assert identities[0] != identities[1], "non-discoverable identity was persisted"

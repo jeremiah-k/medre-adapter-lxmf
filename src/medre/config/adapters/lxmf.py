@@ -43,6 +43,10 @@ __all__ = ["LxmfConfig"]
 ConnectionType = Literal["fake", "reticulum"]
 _ALLOWED_CONNECTION_TYPES: frozenset[str] = frozenset({"fake", "reticulum"})
 
+# The pinned router accepts positive message stamp costs strictly below
+# RNS.Transport.STAMP_COST_CAP (100). Keep validation SDK-free.
+MAX_MESSAGE_STAMP_COST = 99
+
 # Allowed default_delivery_method values.
 DefaultDeliveryMethod = Literal["direct", "opportunistic", "propagated", "paper"]
 _ALLOWED_DELIVERY_METHODS: frozenset[str] = frozenset(
@@ -78,8 +82,9 @@ class LxmfConfig:
     display_name:
         Optional display name for LXMF announces.
     stamp_cost:
-        Default stamp cost. ``0`` means no stamp required. Positive values
-        must fit LXMF's one-byte cost range (``1..254``).
+        Advertised LXMF message stamp cost. ``0`` leaves the message cost
+        unset; positive integers must be in ``1..99``. This is independent
+        of RNS destination, path-request and link-request stamp enforcement.
     default_delivery_method:
         Default LXMF delivery method: ``"direct"``, ``"opportunistic"``,
         ``"propagated"``, or ``"paper"``.  Defaults to ``"direct"``.
@@ -243,9 +248,10 @@ class LxmfConfig:
             raise LxmfConfigError(
                 f"stamp_cost must be an integer, got {type(self.stamp_cost).__name__}"
             )
-        if not 0 <= self.stamp_cost <= 254:
+        if not 0 <= self.stamp_cost <= MAX_MESSAGE_STAMP_COST:
             raise LxmfConfigError(
-                f"stamp_cost must be between 0 and 254, got {self.stamp_cost}"
+                f"stamp_cost must be between 0 and {MAX_MESSAGE_STAMP_COST}, "
+                f"got {self.stamp_cost}"
             )
 
         # --- identity_path ---

@@ -315,7 +315,9 @@ async def test_rendered_title_and_envelope_count_toward_opportunistic_fallback(
         ({"transport": True, "impl_name": "other", "version": "9.0.0"}, False),
         ({"transport": True, "impl_name": "RNS", "version": "1.5.1"}, False),
         ({"transport": True, "impl_name": "RNS", "version": "1.5.6"}, False),
-        ({"transport": True, "impl_name": "RNS", "version": "1.5.7"}, True),
+        ({"transport": True, "impl_name": "RNS", "version": "1.5.7"}, False),
+        ({"transport": True, "impl_name": "RNS", "version": "1.6.0"}, False),
+        ({"transport": True, "impl_name": "RNS", "version": "1.6.1"}, True),
     ],
 )
 def test_rns_discovery_requires_recognized_version_metadata(
@@ -352,7 +354,7 @@ def test_rns_discovery_requires_advertised_transport_even_with_override(
         "should_autoconnect_unverified_implementations",
         lambda: unverified,
     )
-    candidate = {"impl_name": "RNS", "version": "1.5.7", **transport_metadata}
+    candidate = {"impl_name": "RNS", "version": "1.6.1", **transport_metadata}
     assert discovery.autoconnect_qualified(candidate) is (
         transport_metadata.get("transport") is True
     )
@@ -494,3 +496,21 @@ def test_teardown_removes_owned_handlers_from_real_transport_buckets(monkeypatch
     assert [
         h for bucket in rns.Transport.announce_handlers.values() for h in bucket
     ] == [unrelated]
+
+
+def test_message_stamp_cost_validation_matches_router() -> None:
+    """Reject unsupported costs instead of silently advertising an unset cost."""
+    from medre.config.adapters.lxmf import MAX_MESSAGE_STAMP_COST
+
+    lxmf, rns = _load_sdks()
+    destination = _destination_stub(rns, 0x11)
+    router = object.__new__(lxmf.LXMRouter)
+    router.delivery_destinations = {destination.hash: destination}
+    assert MAX_MESSAGE_STAMP_COST == rns.Transport.STAMP_COST_CAP - 1
+    assert router.set_inbound_stamp_cost(destination.hash, MAX_MESSAGE_STAMP_COST)
+    assert destination.stamp_cost == MAX_MESSAGE_STAMP_COST
+    assert not router.set_inbound_stamp_cost(
+        destination.hash, MAX_MESSAGE_STAMP_COST + 1
+    )
+    assert router.set_inbound_stamp_cost(destination.hash, None)
+    assert destination.stamp_cost is None
