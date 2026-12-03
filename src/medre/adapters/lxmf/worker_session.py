@@ -430,6 +430,11 @@ class WorkerSession:
             connected=self.connected,
             router_running=self.router_running,
             pending_delivery_count=len(self._contexts),
+            destination_stamp_state=(
+                diag.destination_stamp_state
+                if self.connected and not self._status_delayed
+                else "unknown"
+            ),
             last_error=self._last_error or failure or diag.last_error,
         )
 

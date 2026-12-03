@@ -8,6 +8,7 @@ stop, and delivery identity registration.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +16,7 @@ import pytest
 from medre_lxmf_tests.helpers.async_utils import wait_until
 
 from medre.adapters.lxmf.errors import LxmfConnectionError, LxmfSendError
-from medre.adapters.lxmf.session import LxmfSession
+from medre.adapters.lxmf.session import LxmfSession, destination_stamp_state
 from medre.config.adapters.lxmf import LxmfConfig
 
 
@@ -135,7 +136,7 @@ async def test_announce_task_created_in_reticulum_mode() -> None:
     """Reticulum mode with announce_interval_seconds > 0 creates the task."""
     session = _make_session(
         connection_type="reticulum",
-        announce_interval_seconds=0.1,  # short for testing
+        announce_interval_seconds=600,  # startup must not wait one full interval
     )
     mock_rns, mock_lxmf, mock_router = _mock_reticulum_environment()
 
@@ -214,7 +215,7 @@ async def test_announce_task_cancelled_on_stop() -> None:
     """stop() cancels and drains the announce task."""
     session = _make_session(
         connection_type="reticulum",
-        announce_interval_seconds=600,  # long — should not fire
+        announce_interval_seconds=600,  # no second request before cancellation
     )
     mock_rns, mock_lxmf, _ = _mock_reticulum_environment()
 
@@ -380,7 +381,7 @@ async def test_session_diagnostics_includes_announce_counters_fake() -> None:
     """LxmfSession.diagnostics() returns announce counters in fake mode."""
     from dataclasses import fields
 
-    from medre.adapters.lxmf.session import LxmfSessionDiagnostics
+    from medre.adapters.lxmf.session import LxmfSession, LxmfSessionDiagnostics
 
     session = _make_session(
         connection_type="fake",
@@ -423,3 +424,22 @@ async def test_session_diagnostics_includes_announce_counters_reticulum() -> Non
     assert "boom" in diag.last_announce_error
 
     await session.stop()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "stamp", "value", "expected"),
+    [
+        (True, None, None, "missing"),
+        (True, b"stamp", None, "missing"),
+        (True, b"stamp", 24.0, "missing"),
+        (True, b"stamp", 25.0, "available"),
+        (True, b"stamp", float("nan"), "unknown"),
+        (False, None, None, "disabled"),
+        (None, None, None, "unknown"),
+    ],
+)
+def test_destination_stamp_evidence(enabled, stamp, value, expected) -> None:
+    transport = SimpleNamespace(STAMP_DESTINATIONS=enabled)
+    dest = SimpleNamespace(stamp=stamp, stamp_value=value, target_value=25.0)
+    assert destination_stamp_state(transport, dest) == expected
+    assert destination_stamp_state(transport, None) == "unknown"

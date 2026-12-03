@@ -119,9 +119,10 @@ class LxmfConfig:
         LXMRouter behavior raises ``ValueError`` if ``storagepath``
         is ``None``.  Ignored in fake mode.
     announce_interval_seconds:
-        Interval in seconds between periodic LXMF announces for mesh
-        path discovery.  ``0`` disables periodic announce.  Default
-        ``600`` (10 minutes).  Only used in non-fake connection modes —
+        Interval in seconds between LXMF announce requests for mesh path
+        discovery. Positive values request an initial announce immediately;
+        ``0`` disables automatic announces. Default ``600`` (10 minutes).
+        Only used in non-fake connection modes —
         fake mode never creates network-visible announces.
     relay_prefix:
         Relay prefix control for human-readable attribution prepended to

@@ -571,7 +571,9 @@ class LxmfAdapter(AdapterContract):
                 "propagation_enabled": session_diag.propagation_enabled,
                 PENDING_DELIVERY_COUNT: session_diag.pending_delivery_count,
                 "mode": session_diag.mode,
+                # Legacy counter name: successful local SDK calls, not emission.
                 "announces_sent": session_diag.announces_sent,
+                "destination_stamp_state": session_diag.destination_stamp_state,
                 "announce_failures": session_diag.announce_failures,
                 "last_announce_error": session_diag.last_announce_error,
                 "deliveries_received": session_diag.deliveries_received,
