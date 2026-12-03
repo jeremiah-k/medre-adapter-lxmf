@@ -75,7 +75,19 @@ def main() -> None:
             break
         if request["command"] == "announce":
             router.announce(destination.hash)
-            emit(event="announced")
+            emit(event="announce_requested")
+        elif request["command"] == "stamp_status":
+            # SDK-owned local availability and independently validated cache.
+            from RNS.Stamps import load_destination_stamp
+
+            cached = load_destination_stamp(
+                destination.hash, destination.stamp_material(), destination.target_value
+            )
+            emit(
+                event="stamp_status",
+                token=request["token"],
+                persisted=cached is not None,
+            )
         elif request["command"] == "status":
             # Inspect only this campaign's last submission; never alter the
             # cached link or routing state whose recovery is being qualified.

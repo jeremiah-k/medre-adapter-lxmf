@@ -1,4 +1,4 @@
-"""Repeat native LXMF restore campaigns without changing their deadlines.
+"""Repeat native LXMF restore campaigns with separate cold and warm deadlines.
 
 Usage: python scripts/qualify_native_link.py --runs 5
 The process must have the pinned LXMF/RNS SDK and MEDRE installed.
@@ -36,6 +36,7 @@ def main() -> int:
             "-m",
             "pytest",
             "-q",
+            "-s",
             "-ra",
             "--color=no",
             "-o",
@@ -51,7 +52,9 @@ def main() -> int:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                timeout=180,
+                # Two parameter cases, each with its own bounded cold and
+                # warm phases; the pytest timeout remains the inner guard.
+                timeout=1500,
             )
             print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
             complete = (
@@ -66,7 +69,7 @@ def main() -> int:
                 )
         except subprocess.TimeoutExpired:
             print(
-                "Campaign process exceeded its independent 180-second bound",
+                "Campaign process exceeded its independent 1500-second bound",
                 file=sys.stderr,
             )
             failed += 1

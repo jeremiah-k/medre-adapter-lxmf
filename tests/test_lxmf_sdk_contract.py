@@ -154,6 +154,10 @@ def test_router_and_reticulum_lifecycle_surfaces_exist() -> None:
     assert callable(getattr(router, "exit_handler", None))
 
     transport = rns.Transport
+    inspect.signature(transport.enqueue_stamped_announce).bind(
+        object(), app_data=b"test"
+    )
+    inspect.signature(router.get_announce_app_data).bind(object(), b"hash")
     assert callable(getattr(transport, "deregister_destination", None))
     assert callable(getattr(transport, "deregister_announce_handler", None))
     assert isinstance(getattr(transport, "announce_handlers", None), dict)
@@ -315,7 +319,9 @@ async def test_rendered_title_and_envelope_count_toward_opportunistic_fallback(
         ({"transport": True, "impl_name": "other", "version": "9.0.0"}, False),
         ({"transport": True, "impl_name": "RNS", "version": "1.5.1"}, False),
         ({"transport": True, "impl_name": "RNS", "version": "1.5.6"}, False),
-        ({"transport": True, "impl_name": "RNS", "version": "1.5.7"}, True),
+        ({"transport": True, "impl_name": "RNS", "version": "1.5.7"}, False),
+        ({"transport": True, "impl_name": "RNS", "version": "1.6.0"}, False),
+        ({"transport": True, "impl_name": "RNS", "version": "1.6.1"}, True),
     ],
 )
 def test_rns_discovery_requires_recognized_version_metadata(
@@ -352,7 +358,7 @@ def test_rns_discovery_requires_advertised_transport_even_with_override(
         "should_autoconnect_unverified_implementations",
         lambda: unverified,
     )
-    candidate = {"impl_name": "RNS", "version": "1.5.7", **transport_metadata}
+    candidate = {"impl_name": "RNS", "version": "1.6.1", **transport_metadata}
     assert discovery.autoconnect_qualified(candidate) is (
         transport_metadata.get("transport") is True
     )
@@ -494,3 +500,44 @@ def test_teardown_removes_owned_handlers_from_real_transport_buckets(monkeypatch
     assert [
         h for bucket in rns.Transport.announce_handlers.values() for h in bucket
     ] == [unrelated]
+
+
+def test_message_stamp_cost_validation_matches_router() -> None:
+    """Reject unsupported costs instead of silently advertising an unset cost."""
+    from medre.config.adapters.lxmf import MAX_MESSAGE_STAMP_COST
+
+    lxmf, rns = _load_sdks()
+    destination = _destination_stub(rns, 0x11)
+    router = object.__new__(lxmf.LXMRouter)
+    router.delivery_destinations = {destination.hash: destination}
+    assert MAX_MESSAGE_STAMP_COST == rns.Transport.STAMP_COST_CAP - 1
+    assert router.set_inbound_stamp_cost(destination.hash, MAX_MESSAGE_STAMP_COST)
+    assert destination.stamp_cost == MAX_MESSAGE_STAMP_COST
+    assert not router.set_inbound_stamp_cost(
+        destination.hash, MAX_MESSAGE_STAMP_COST + 1
+    )
+    assert router.set_inbound_stamp_cost(destination.hash, None)
+    assert destination.stamp_cost is None
+
+
+def test_idle_cleanup_keeps_pending_direct_link_until_active() -> None:
+    """A link generating its request stamp must not be mistaken for idle."""
+    from threading import Lock
+    from unittest.mock import Mock
+
+    lxmf, rns = _load_sdks()
+    router = object.__new__(lxmf.LXMRouter)
+    pending = Mock(status=rns.Link.PENDING, link_id=b"pending")
+    active = Mock(status=rns.Link.ACTIVE, link_id=b"active")
+    for link in (pending, active):
+        link.no_data_for.return_value = router.LINK_MAX_INACTIVITY + 1
+    router.direct_links = {b"pending": pending, b"active": active}
+    router.validated_peer_links = {}
+    router.active_propagation_links = []
+    router.accepted_offer_links_lock = Lock()
+    router.accepted_offer_links = {}
+    router.outbound_propagation_link = None
+    router.clean_links()
+    pending.teardown.assert_not_called()
+    active.teardown.assert_called_once_with()
+    assert router.direct_links == {b"pending": pending}

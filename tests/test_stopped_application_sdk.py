@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
@@ -31,36 +32,70 @@ pytestmark = [pytest.mark.lxmf_sdk, pytest.mark.local_integration]
 @asynccontextmanager
 async def _native(role, config, storage):
     """Reap the native service or peer and retain no subprocess transports."""
+    from medre.adapters.lxmf.process_group import OwnedProcessGroup
+
     helper = Path(__file__).parent / "medre_lxmf_tests/helpers/native_chat_peer.py"
-    with tempfile.TemporaryFile() as errors:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            str(helper),
-            role,
-            str(config),
-            str(storage),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=errors,
-        )
-        try:
-            ready = await _event(process, "ready")
-            yield process, ready
-        finally:
-            if process.returncode is None:
+    group = OwnedProcessGroup()
+    try:
+        await group.start()
+        with tempfile.TemporaryFile() as errors:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(helper),
+                role,
+                str(config),
+                str(storage),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=errors,
+                process_group=group.pid,
+            )
+            try:
+                await group.detach()
+                ready = await _event(process, "ready")
+                yield process, ready
+            finally:
                 try:
-                    await _command(process, command="stop")
-                    await asyncio.wait_for(process.communicate(), 15)
-                except (TimeoutError, BrokenPipeError, ConnectionResetError):
                     if process.returncode is None:
-                        process.kill()
-                    await process.communicate()
-            else:
-                await process.communicate()
-            errors.seek(0)
-            assert process.returncode == 0, errors.read().decode(errors="replace")
+                        await _command(process, command="stop")
+                    await asyncio.wait_for(process.communicate(), 15)
+                except (TimeoutError, BrokenPipeError, ConnectionResetError) as exc:
+                    group.kill()
+                    await asyncio.wait_for(process.communicate(), 5)
+                    raise AssertionError(
+                        "native peer required forced process-group cleanup"
+                    ) from exc
+                finally:
+                    # The leader may have exited while native stamp children
+                    # still own its process group. Keep the reservation through
+                    # the last group signal, even after a successful exchange.
+                    group.kill()
+                errors.seek(0)
+                assert process.returncode == 0, errors.read().decode(errors="replace")
+    finally:
+        await group.close()
 
 
+async def _prepare_peer_stamp(peer):
+    """Observe SDK cache persistence, without submitting a message or resending."""
+    started = time.monotonic()
+    await _command(peer, command="announce")
+    await _event(peer, "announce_requested")
+    async with asyncio.timeout(native_recovery.COLD_ANNOUNCE_SECONDS):
+        while True:
+            token = uuid.uuid4().hex
+            await _command(peer, command="stamp_status", token=token)
+            status = await _event(peer, "stamp_status", token=token)
+            if status["persisted"] is True:
+                break
+            await asyncio.sleep(0.5)
+    print(
+        f"LXMF peer cold stamp persisted in {time.monotonic() - started:.3f}s",
+        flush=True,
+    )
+
+
+@pytest.mark.timeout(720)
 @pytest.mark.parametrize("first_direction", ["inbound", "outbound"])
 async def test_shared_reticulum_chat_and_endpoint_restore(
     tmp_path, monkeypatch, first_direction
@@ -115,11 +150,26 @@ async def test_shared_reticulum_chat_and_endpoint_restore(
             try:
                 await session.start(inbound.put_nowait)
                 address = session._delivery_destination_hash.hex()
+                # Measure a cold announce separately. Only the exact peer
+                # observation, not local ready or announce return, closes it.
+                cold_started = time.monotonic()
                 await _event(
-                    peer, "announce", address=address, display_name=config.display_name
+                    peer,
+                    "announce",
+                    timeout=native_recovery.COLD_ANNOUNCE_SECONDS,
+                    address=address,
+                    display_name=config.display_name,
                 )
-                await _command(peer, command="announce")
-                await _event(peer, "announced")
+                print(
+                    f"MEDRE cold announce observed in {time.monotonic() - cold_started:.3f}s",
+                    flush=True,
+                )
+                await session.refresh()
+                assert session.diagnostics().destination_stamp_state == "available"
+                stamp_path = network / "storage" / "stamps" / f"{address}.dstamp"
+                assert stamp_path.is_file(), "RNS did not persist the endpoint stamp"
+                stamp_bytes = stamp_path.read_bytes()
+                await _prepare_peer_stamp(peer)
                 first_inbound = f"Hello from an LXMF chat {uuid.uuid4().hex} ☃"
                 await _submit(
                     peer,
@@ -213,14 +263,24 @@ async def test_shared_reticulum_chat_and_endpoint_restore(
             try:
                 await resumed.start(resumed_inbound.put_nowait)
                 assert resumed._delivery_destination_hash.hex() == address
+                # Ready must already have a valid cached stamp for this warm
+                # restore. Do not grant the cold budget to a broken restore.
+                assert resumed.diagnostics().destination_stamp_state == "available"
+                warm_started = time.monotonic()
                 await _event(
                     peer,
                     "announce",
+                    timeout=native_recovery.HEALTHY_DEADLINE_SECONDS,
                     address=address,
                     display_name=resumed_config.display_name,
                 )
+                assert stamp_path.read_bytes() == stamp_bytes
+                print(
+                    f"MEDRE warm restore announce observed in {time.monotonic() - warm_started:.3f}s",
+                    flush=True,
+                )
                 await _command(peer, command="announce")
-                await _event(peer, "announced")
+                await _event(peer, "announce_requested")
 
                 async def outbound_roundtrip():
                     await resumed.send_text(

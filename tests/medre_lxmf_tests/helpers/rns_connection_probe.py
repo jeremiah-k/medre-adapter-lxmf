@@ -7,10 +7,12 @@ import json
 import logging
 import socket
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 
 from medre_lxmf_tests.helpers.async_utils import wait_until
+from medre_lxmf_tests.helpers.native_recovery import COLD_ANNOUNCE_SECONDS
 
 
 async def _run(base: Path) -> dict[str, bool]:
@@ -36,7 +38,10 @@ async def _run(base: Path) -> dict[str, bool]:
         connections.append(connection)
         return connection
 
-    async def observe_announce(connection: socket.socket) -> None:
+    async def observe_announce(
+        connection: socket.socket, *, timeout: float = 10
+    ) -> None:
+        started = time.monotonic()
         destination_hash = session._delivery_destination_hash
         session._router.announce(destination_hash)
         received = bytearray()
@@ -51,7 +56,10 @@ async def _run(base: Path) -> dict[str, bool]:
                 received.extend(packet)
             return True
 
-        assert await asyncio.wait_for(seen(), 10), "announce did not reach the endpoint"
+        assert await asyncio.wait_for(
+            seen(), timeout
+        ), "announce did not reach the endpoint"
+        print(f"RNS announce observed in {time.monotonic() - started:.3f}s", flush=True)
 
     def active_interface():
         interfaces = [iface for iface in RNS.Transport.interfaces if iface.name == name]
@@ -97,7 +105,8 @@ async def _run(base: Path) -> dict[str, bool]:
         router = session._router
         destination_hash = session._delivery_destination_hash
         interface = active_interface()
-        await observe_announce(connection)
+        await observe_announce(connection, timeout=COLD_ANNOUNCE_SECONDS)
+        assert session.diagnostics().destination_stamp_state == "available"
 
         # Closing the far endpoint exercises the SDK's read-loop reconnect,
         # without invoking MEDRE's private, unwired reconnect helper.

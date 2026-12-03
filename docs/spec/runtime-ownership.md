@@ -35,5 +35,46 @@ Router teardown MUST remove only announce handlers owned by that router. It
 MUST snapshot both flat and aspect-bucketed SDK registries before
 deregistration, preserving unrelated routers even when they share a bucket.
 The pinned RNS discovery policy accepts verified RNS transport advertisements
-from version 1.5.7 onward; the unverified-implementation override MUST NOT
+from version 1.6.1 onward; the unverified-implementation override MUST NOT
 bypass the requirement to advertise transport support.
+
+## Network stamp adoption
+
+RNS owns destination, path-request and link-request stamps. The adapter MUST
+NOT suppress their generation or enforcement, lower the native target or copy
+stamp material into the application profile. `stamp_cost` advertises an LXMF
+message stamp cost, not a network stamp target. Integer values are 0..99;
+0 leaves the message cost unset. It does not disable RNS stamps. The existing
+router message-stamp enforcement policy is unchanged. The native stamp format
+and cost scale have changed; operators must reassess their message cost policy
+rather than assume the previous numeric value preserves the previous work.
+
+For a discoverable interface on a non-routing Reticulum instance the operator
+MUST set `static_transport_identity = Yes` in the native `[reticulum]` section.
+The adapter MUST NOT edit a shared or operator-owned Reticulum configuration,
+turn on routing or provision a replacement transport identity.
+
+Local worker readiness remains bounded and means only that the local router
+and endpoint have been initialized. If automatic announces are enabled, the
+session requests one immediately and then at its configured interval. RNS may
+queue the request for destination stamp generation or defer emission. The legacy
+`announces_sent` counter counts calls returning without a synchronous error,
+not emissions. `destination_stamp_state` reports only the local SDK evidence:
+`missing`, `available`, `disabled`, or `unknown`. Missing does not establish
+that work is running; available does not establish persistence or observation by
+another peer. A stopped or unresponsive worker reports unknown. Health checks
+do not send traffic or generate stamps. Fractional operator-configured
+destination targets are compared against the configured value without the
+SDK's fixed-point quantization, so they classify conservatively until a
+stamp meets the configured target. The native announce queue deduplicates
+only queued entries: an upgrade still being mined can be re-enqueued by a
+later announce request, and a full queue drops entries silently. Both
+behaviors are inherited from the SDK's own missing-stamp path.
+
+The SDK validates and persists destination stamps under the selected Reticulum
+profile's `storage/stamps`. A fresh destination (or missing/invalid cache)
+may need substantial CPU time before its first announce. Preserve that network
+profile across restarts. The application stopped snapshot deliberately does not
+own the network cache; restoring to a new or empty Reticulum profile is a cold
+announce, not a warm recovery. Keep separate finite cold-announce and warm
+recovery qualification budgets, recording actual matching peer observations.

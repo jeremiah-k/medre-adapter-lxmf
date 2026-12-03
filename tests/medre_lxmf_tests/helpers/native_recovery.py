@@ -18,6 +18,9 @@ is a bounded qualification allowance, not a real-time SDK guarantee.
 from __future__ import annotations
 
 HEALTHY_DEADLINE_SECONDS = 20.0
+# A finite qualification allowance for first-generation destination PoW. This
+# is not a time guarantee or permission to extend warm recovery/delivery.
+COLD_ANNOUNCE_SECONDS = 180.0
 
 
 def establishment_seconds() -> float:

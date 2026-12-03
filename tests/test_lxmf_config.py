@@ -190,15 +190,16 @@ class TestLxmfConfigStampCost:
 
 
 def test_maximum_lxmf_stamp_cost_is_valid() -> None:
-    """LXMF accepts inbound stamp costs through 254 inclusive."""
-    config = LxmfConfig(adapter_id="lxmf-1", stamp_cost=254)
-    assert config.validate().stamp_cost == 254
+    """LXMF accepts integer message stamp costs below the RNS cap."""
+    config = LxmfConfig(adapter_id="lxmf-1", stamp_cost=99)
+    assert config.validate().stamp_cost == 99
 
 
-def test_lxmf_stamp_cost_above_sdk_limit_is_rejected() -> None:
+@pytest.mark.parametrize("cost", [100, 254, 255])
+def test_lxmf_stamp_cost_above_sdk_limit_is_rejected(cost: int) -> None:
     """Reject costs that the pinned LXMRouter cannot apply."""
-    config = LxmfConfig(adapter_id="lxmf-1", stamp_cost=255)
-    with pytest.raises(LxmfConfigError, match="between 0 and 254"):
+    config = LxmfConfig(adapter_id="lxmf-1", stamp_cost=cost)
+    with pytest.raises(LxmfConfigError, match="between 0 and 99"):
         config.validate()
 
 

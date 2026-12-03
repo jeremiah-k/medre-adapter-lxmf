@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from medre_lxmf_tests.helpers.native_recovery import COLD_ANNOUNCE_SECONDS
 from medre_lxmf_tests.helpers.sdk_contract import declared_extra_pins
 
 from medre.adapters.lxmf.compat import HAS_LXMF
@@ -61,6 +62,7 @@ def _run_probe(tmp_path: Path, scenario: str, timeout: float = 45) -> dict[str, 
             f"stdout:\n{completed.stdout}\n\nstderr:\n{completed.stderr}"
         )
 
+    print(completed.stdout, end="")
     prefix = "MEDRE_LOCAL_INTEGRATION_RESULT="
     result_line = next(
         (
@@ -108,9 +110,10 @@ def test_rns_recovers_connections_without_replacing_the_medre_router(
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=COLD_ANNOUNCE_SECONDS + 60,
         env=env,
     )
+    print(completed.stdout, end="")
     assert completed.returncode == 0, (
         f"RNS loopback probe failed ({completed.returncode}):\n"
         f"{completed.stdout}\n{completed.stderr}"
@@ -134,18 +137,22 @@ def test_rns_recovers_connections_without_replacing_the_medre_router(
     }
 
 
-@pytest.mark.parametrize("discoverable", [False, True])
-def test_discoverability_selects_static_identity_without_enabling_transport(
+@pytest.mark.parametrize(
+    ("discoverable", "static_identity"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_discoverability_requires_explicit_static_identity_without_transport(
     tmp_path: Path,
     discoverable: bool,
+    static_identity: bool,
 ) -> None:
-    """Real RNS configuration preserves discovery identity without enabling routing."""
+    """Discovery never silently changes a non-routing instance's identity policy."""
     config_dir = tmp_path / "reticulum"
     config_dir.mkdir()
     (config_dir / "config").write_text(
         "[reticulum]\n"
         "enable_transport = No\n"
-        "static_transport_identity = No\n"
+        f"static_transport_identity = {'Yes' if static_identity else 'No'}\n"
         "share_instance = No\n"
         "[logging]\n"
         "loglevel = 0\n"
@@ -166,6 +173,8 @@ def test_discoverability_selects_static_identity_without_enabling_transport(
         "'routing': RNS.Reticulum.transport_enabled(), "
         "'online': any(i.name == 'loopback-discovery' and i.online "
         "for i in RNS.Transport.interfaces), "
+        "'discoverable': any(i.name == 'loopback-discovery' and i.discoverable "
+        "for i in RNS.Transport.interfaces), "
         "'identity': RNS.Transport.identity.hash.hex()}))\n"
     )
     home = tmp_path / "home"
@@ -182,11 +191,12 @@ def test_discoverability_selects_static_identity_without_enabling_transport(
         )
         assert completed.returncode == 0, completed.stdout + completed.stderr
         result = json.loads(completed.stdout)
-        assert result["static"] is discoverable
+        assert result["static"] is static_identity
+        assert result["discoverable"] is (discoverable and static_identity)
         assert result["routing"] is False
         assert result["online"] is True, "loopback interface was not constructed"
         identities.append(result["identity"])
-    if discoverable:
+    if static_identity:
         assert identities[0] == identities[1], "advertising identity changed on restart"
     else:
         assert identities[0] != identities[1], "non-discoverable identity was persisted"
@@ -218,7 +228,7 @@ def test_relation_preserved_across_two_local_instances(tmp_path: Path) -> None:
       decoded (content-addressed identity preserved end to end);
     - runtime SDK versions match the pins declared in ``pyproject.toml``.
     """
-    result = _run_probe(tmp_path, "relation", timeout=150)
+    result = _run_probe(tmp_path, "relation", timeout=150 + COLD_ANNOUNCE_SECONDS)
     pins = declared_extra_pins("lxmf")
     assert result == {
         "b_received": True,

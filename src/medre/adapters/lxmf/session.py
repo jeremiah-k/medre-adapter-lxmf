@@ -126,6 +126,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import logging
+import math
 import random
 import signal
 import time
@@ -134,7 +135,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Awaitable, Callable, Coroutine
+from typing import Any, Awaitable, Callable, Coroutine, Literal
 
 from medre.adapters.lxmf.compat import HAS_LXMF, _require_lxmf
 from medre.adapters.lxmf.errors import (
@@ -349,6 +350,44 @@ class _SessionDiagnostics:
     deliveries_received: int = 0
 
 
+DestinationStampState = Literal["unknown", "disabled", "missing", "available"]
+
+
+def destination_stamp_state(transport: Any, destination: Any) -> DestinationStampState:
+    """Observe the pinned SDK's local stamp, not its queue or network emission.
+
+    RNS publishes the stamp and value separately from its background worker.
+    A partially updated pair is not positive evidence. The adapter uses the
+    SDK's default (integral) destination target; no separate mining or cache
+    ownership is needed here.
+    """
+    if destination is None:
+        return "unknown"
+    try:
+        enabled = transport.STAMP_DESTINATIONS
+        if enabled is False:
+            return "disabled"
+        if enabled is not True:
+            return "unknown"
+        stamp = destination.stamp
+        value = destination.stamp_value
+        target = destination.target_value
+        if stamp is None or value is None:
+            return "missing"
+        if (
+            not isinstance(stamp, bytes)
+            or not stamp
+            or type(value) not in (int, float)
+            or type(target) not in (int, float)
+            or not math.isfinite(value)
+            or not math.isfinite(target)
+        ):
+            return "unknown"
+        return "available" if value >= target else "missing"
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return "unknown"
+
+
 @dataclass(frozen=True)
 class LxmfSessionDiagnostics:
     """Read-only snapshot of session operational state.
@@ -373,6 +412,7 @@ class LxmfSessionDiagnostics:
     announce_failures: int
     last_announce_error: str | None
     deliveries_received: int = 0
+    destination_stamp_state: DestinationStampState = "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -671,7 +711,7 @@ class LxmfSession:
 
     @property
     def announces_sent(self) -> int:
-        """Count of successful periodic announces."""
+        """Count of announce requests returned by the SDK without raising."""
         return self._diag.announces_sent
 
     @property
@@ -976,6 +1016,11 @@ class LxmfSession:
             announce_failures=self._diag.announce_failures,
             last_announce_error=self._diag.last_announce_error,
             deliveries_received=self._diag.deliveries_received,
+            destination_stamp_state=(
+                destination_stamp_state(self._rns_transport, self._delivery_destination)
+                if self._diag.connected
+                else "unknown"
+            ),
         )
 
     def delivery_state_counts(self) -> dict[str, int]:
@@ -1937,7 +1982,9 @@ class LxmfSession:
     async def _announce_loop(self) -> None:
         """Periodic LXMF announce loop for mesh path discovery.
 
-        Sleeps for ``announce_interval_seconds`` between announces.
+        Requests an announce immediately, then sleeps for
+        ``announce_interval_seconds`` between requests. RNS may defer emission
+        while generating a destination stamp or enforcing its timebase.
         Respects ``_stop_requested`` and handles cancellation cleanly.
         Announce errors are counted in diagnostics but do not terminate
         the loop.
@@ -1951,22 +1998,32 @@ class LxmfSession:
 
         try:
             while not self._stop_requested and self._started:
-                try:
-                    await asyncio.sleep(interval)
-                except asyncio.CancelledError:
-                    raise
-
-                if self._stop_requested or not self._started:
-                    break
-
                 if self._router is None or self._delivery_destination_hash is None:
+                    await asyncio.sleep(interval)
                     continue
 
                 try:
-                    self._router.announce(self._delivery_destination_hash)
+                    destination = self._delivery_destination
+                    # RNS queues absent stamps itself, but a loaded stamp
+                    # below the default target enters synchronous mining in
+                    # Destination._announce. Route that upgrade through the
+                    # same native stamper instead of blocking the worker.
+                    if (
+                        destination_stamp_state(self._rns_transport, destination)
+                        == "missing"
+                        and destination.stamp is not None
+                    ):
+                        self._rns_transport.enqueue_stamped_announce(
+                            destination,
+                            app_data=self._router.get_announce_app_data(
+                                self._delivery_destination_hash
+                            ),
+                        )
+                    else:
+                        self._router.announce(self._delivery_destination_hash)
                     self._diag.announces_sent += 1
                     self._logger.debug(
-                        "LxmfSession %s: announce sent for %s",
+                        "LxmfSession %s: announce requested for %s",
                         self._adapter_id,
                         self._delivery_destination_hash.hex()[:16],
                     )
@@ -1978,6 +2035,7 @@ class LxmfSession:
                         self._adapter_id,
                         exc,
                     )
+                await asyncio.sleep(interval)
         except asyncio.CancelledError:
             pass
 

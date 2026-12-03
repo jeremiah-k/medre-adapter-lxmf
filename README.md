@@ -98,6 +98,34 @@ other chat applications. Keep that network setup available, or restore it using
 its own procedure. The [native-worker specification](docs/spec/native-worker.md#stopped-state-capture-scope)
 describes the detailed capture boundary.
 
+## Network stamp migration
+
+The adapter uses the coupled LXMF and Reticulum SDK releases with network stamp
+enforcement enabled. New destinations may require substantial CPU time before
+the first announce. MEDRE starts the local worker without waiting for mining;
+with automatic announces enabled it requests an announce immediately, then at
+the configured interval. A healthy local worker is not proof of path discovery.
+Preserve the Reticulum profile (including its native `storage/stamps` cache)
+and the MEDRE endpoint identity across restarts. Do not lower network stamp
+requirements to accelerate first contact.
+
+For discoverable interfaces on non-routing instances, explicitly configure the
+native Reticulum profile:
+
+```ini
+[reticulum]
+enable_transport = No
+static_transport_identity = Yes
+```
+
+MEDRE does not edit this profile. Coordinate upgrades of shared services and
+peers; automatic connection now requires verified RNS transport advertisements
+at version 1.6.1 or later by default. The `stamp_cost` setting is the advertised
+LXMF message stamp cost (0..99); values of 100 or more must be changed before
+upgrading. The new native stamp format uses a different cost scale, so review
+the configured value rather than assuming identical work. Zero does not disable
+RNS network stamps. See the [runtime ownership contract](docs/spec/runtime-ownership.md#network-stamp-adoption).
+
 ## Replies and threads
 
 Replies and threads relay as inline fallback text. They do not emit native
