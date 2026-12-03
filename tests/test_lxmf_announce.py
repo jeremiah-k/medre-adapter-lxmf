@@ -443,3 +443,23 @@ def test_destination_stamp_evidence(enabled, stamp, value, expected) -> None:
     dest = SimpleNamespace(stamp=stamp, stamp_value=value, target_value=25.0)
     assert destination_stamp_state(transport, dest) == expected
     assert destination_stamp_state(transport, None) == "unknown"
+
+
+async def test_loaded_insufficient_stamp_uses_native_background_stamper() -> None:
+    session = _make_session(connection_type="reticulum", announce_interval_seconds=600)
+    mock_rns, mock_lxmf, router = _mock_reticulum_environment()
+    destination = router.register_delivery_identity.return_value
+    destination.stamp = b"cached"
+    destination.stamp_value = 24.0
+    destination.target_value = 25.0
+    mock_rns.Transport.STAMP_DESTINATIONS = True
+    with _patch_lxmf_env(mock_rns, mock_lxmf):
+        await session.start()
+        try:
+            await wait_until(lambda: session.announces_sent == 1)
+            router.announce.assert_not_called()
+            mock_rns.Transport.enqueue_stamped_announce.assert_called_once_with(
+                destination, app_data=router.get_announce_app_data.return_value
+            )
+        finally:
+            await session.stop()

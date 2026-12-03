@@ -2003,7 +2003,24 @@ class LxmfSession:
                     continue
 
                 try:
-                    self._router.announce(self._delivery_destination_hash)
+                    destination = self._delivery_destination
+                    # RNS queues absent stamps itself, but a loaded stamp
+                    # below the default target enters synchronous mining in
+                    # Destination._announce. Route that upgrade through the
+                    # same native stamper instead of blocking the worker.
+                    if (
+                        destination_stamp_state(self._rns_transport, destination)
+                        == "missing"
+                        and destination.stamp is not None
+                    ):
+                        self._rns_transport.enqueue_stamped_announce(
+                            destination,
+                            app_data=self._router.get_announce_app_data(
+                                self._delivery_destination_hash
+                            ),
+                        )
+                    else:
+                        self._router.announce(self._delivery_destination_hash)
                     self._diag.announces_sent += 1
                     self._logger.debug(
                         "LxmfSession %s: announce requested for %s",
