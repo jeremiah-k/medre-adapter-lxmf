@@ -30,12 +30,15 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import patch
+
+from medre_lxmf_tests.helpers.native_recovery import COLD_ANNOUNCE_SECONDS
 
 
 @dataclass(frozen=True)
@@ -218,7 +221,7 @@ _EXPECTED_RELATIONS = [
     }
 ]
 
-_B_READY_TIMEOUT = 30.0
+_B_READY_TIMEOUT = 30.0 + COLD_ANNOUNCE_SECONDS
 _RECALL_TIMEOUT = 30.0
 _B_RECEIVED_TIMEOUT = 45.0
 _B_RECEIVER_WAIT = 40.0
@@ -482,7 +485,26 @@ async def _run_relation_receiver(base: Path) -> int:
     if destination_hash is None:
         await adapter.stop()
         raise RuntimeError("real LXMRouter did not register a delivery destination")
-    _write_json(base / "b-ready.json", {"destination_hash": destination_hash.hex()})
+    # Cold PoW is not part of the receive deadline. Do not wait inside the
+    # sender's fixed native submission exchange for cold preparation.
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(COLD_ANNOUNCE_SECONDS):
+            while True:
+                await adapter.session.refresh()
+                if adapter.session.diagnostics().destination_stamp_state == "available":
+                    break
+                await asyncio.sleep(0.5)
+        _write_json(
+            base / "b-ready.json",
+            {
+                "destination_hash": destination_hash.hex(),
+                "cold_stamp_seconds": time.monotonic() - started,
+            },
+        )
+    except BaseException:
+        await adapter.stop()
+        raise
 
     try:
         await asyncio.wait_for(received.wait(), timeout=_B_RECEIVER_WAIT)
@@ -592,6 +614,10 @@ async def _run_relation(base: Path) -> RelationResult:
             base / "b-ready.json", _B_READY_TIMEOUT, child, log_path
         )
         b_hash = str(ready["destination_hash"])
+        print(
+            f"Relation receiver cold stamp: {ready['cold_stamp_seconds']:.3f}s",
+            flush=True,
+        )
 
         event_id = f"evt-relation-{uuid.uuid4().hex[:12]}"
         event = CanonicalEvent(

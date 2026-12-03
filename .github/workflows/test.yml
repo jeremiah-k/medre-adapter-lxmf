@@ -36,7 +36,7 @@ jobs:
   test:
     needs: core-plan
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +97,7 @@ jobs:
         if: >-
           matrix.mode == 'sdk' &&
           (matrix.python == '3.13' || matrix.python == '3.14')
-        run: .core/.venv/bin/python -m pytest -v -m "local_integration and not soak"
+        run: .core/.venv/bin/python -m pytest -v -s -m "local_integration and not soak"
       - name: Run opt-in local soak
         if: github.event_name == 'workflow_dispatch' && matrix.mode == 'sdk' && matrix.python == '3.13'
         run: .core/.venv/bin/python -m pytest -v -m "local_integration and soak"

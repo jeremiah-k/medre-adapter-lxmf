@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from medre_lxmf_tests.helpers.native_recovery import COLD_ANNOUNCE_SECONDS
 from medre_lxmf_tests.helpers.sdk_contract import declared_extra_pins
 
 from medre.adapters.lxmf.compat import HAS_LXMF
@@ -61,6 +62,7 @@ def _run_probe(tmp_path: Path, scenario: str, timeout: float = 45) -> dict[str, 
             f"stdout:\n{completed.stdout}\n\nstderr:\n{completed.stderr}"
         )
 
+    print(completed.stdout, end="")
     prefix = "MEDRE_LOCAL_INTEGRATION_RESULT="
     result_line = next(
         (
@@ -108,9 +110,10 @@ def test_rns_recovers_connections_without_replacing_the_medre_router(
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=COLD_ANNOUNCE_SECONDS + 60,
         env=env,
     )
+    print(completed.stdout, end="")
     assert completed.returncode == 0, (
         f"RNS loopback probe failed ({completed.returncode}):\n"
         f"{completed.stdout}\n{completed.stderr}"
@@ -225,7 +228,7 @@ def test_relation_preserved_across_two_local_instances(tmp_path: Path) -> None:
       decoded (content-addressed identity preserved end to end);
     - runtime SDK versions match the pins declared in ``pyproject.toml``.
     """
-    result = _run_probe(tmp_path, "relation", timeout=150)
+    result = _run_probe(tmp_path, "relation", timeout=150 + COLD_ANNOUNCE_SECONDS)
     pins = declared_extra_pins("lxmf")
     assert result == {
         "b_received": True,

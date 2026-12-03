@@ -154,6 +154,10 @@ def test_router_and_reticulum_lifecycle_surfaces_exist() -> None:
     assert callable(getattr(router, "exit_handler", None))
 
     transport = rns.Transport
+    inspect.signature(transport.enqueue_stamped_announce).bind(
+        object(), app_data=b"test"
+    )
+    inspect.signature(router.get_announce_app_data).bind(object(), b"hash")
     assert callable(getattr(transport, "deregister_destination", None))
     assert callable(getattr(transport, "deregister_announce_handler", None))
     assert isinstance(getattr(transport, "announce_handlers", None), dict)
@@ -514,3 +518,26 @@ def test_message_stamp_cost_validation_matches_router() -> None:
     )
     assert router.set_inbound_stamp_cost(destination.hash, None)
     assert destination.stamp_cost is None
+
+
+def test_idle_cleanup_keeps_pending_direct_link_until_active() -> None:
+    """A link generating its request stamp must not be mistaken for idle."""
+    from threading import Lock
+    from unittest.mock import Mock
+
+    lxmf, rns = _load_sdks()
+    router = object.__new__(lxmf.LXMRouter)
+    pending = Mock(status=rns.Link.PENDING, link_id=b"pending")
+    active = Mock(status=rns.Link.ACTIVE, link_id=b"active")
+    for link in (pending, active):
+        link.no_data_for.return_value = router.LINK_MAX_INACTIVITY + 1
+    router.direct_links = {b"pending": pending, b"active": active}
+    router.validated_peer_links = {}
+    router.active_propagation_links = []
+    router.accepted_offer_links_lock = Lock()
+    router.accepted_offer_links = {}
+    router.outbound_propagation_link = None
+    router.clean_links()
+    pending.teardown.assert_not_called()
+    active.teardown.assert_called_once_with()
+    assert router.direct_links == {b"pending": pending}
