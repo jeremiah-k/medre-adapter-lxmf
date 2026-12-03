@@ -381,7 +381,7 @@ async def test_session_diagnostics_includes_announce_counters_fake() -> None:
     """LxmfSession.diagnostics() returns announce counters in fake mode."""
     from dataclasses import fields
 
-    from medre.adapters.lxmf.session import LxmfSession, LxmfSessionDiagnostics
+    from medre.adapters.lxmf.session import LxmfSessionDiagnostics
 
     session = _make_session(
         connection_type="fake",

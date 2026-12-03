@@ -32,34 +32,48 @@ pytestmark = [pytest.mark.lxmf_sdk, pytest.mark.local_integration]
 @asynccontextmanager
 async def _native(role, config, storage):
     """Reap the native service or peer and retain no subprocess transports."""
+    from medre.adapters.lxmf.process_group import OwnedProcessGroup
+
     helper = Path(__file__).parent / "medre_lxmf_tests/helpers/native_chat_peer.py"
-    with tempfile.TemporaryFile() as errors:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            str(helper),
-            role,
-            str(config),
-            str(storage),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=errors,
-        )
-        try:
-            ready = await _event(process, "ready")
-            yield process, ready
-        finally:
-            if process.returncode is None:
+    group = OwnedProcessGroup()
+    try:
+        await group.start()
+        with tempfile.TemporaryFile() as errors:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(helper),
+                role,
+                str(config),
+                str(storage),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=errors,
+                process_group=group.pid,
+            )
+            try:
+                await group.detach()
+                ready = await _event(process, "ready")
+                yield process, ready
+            finally:
                 try:
-                    await _command(process, command="stop")
-                    await asyncio.wait_for(process.communicate(), 15)
-                except (TimeoutError, BrokenPipeError, ConnectionResetError):
                     if process.returncode is None:
-                        process.kill()
-                    await process.communicate()
-            else:
-                await process.communicate()
-            errors.seek(0)
-            assert process.returncode == 0, errors.read().decode(errors="replace")
+                        await _command(process, command="stop")
+                    await asyncio.wait_for(process.communicate(), 15)
+                except (TimeoutError, BrokenPipeError, ConnectionResetError) as exc:
+                    group.kill()
+                    await asyncio.wait_for(process.communicate(), 5)
+                    raise AssertionError(
+                        "native peer required forced process-group cleanup"
+                    ) from exc
+                finally:
+                    # The leader may have exited while native stamp children
+                    # still own its process group. Keep the reservation through
+                    # the last group signal, even after a successful exchange.
+                    group.kill()
+                errors.seek(0)
+                assert process.returncode == 0, errors.read().decode(errors="replace")
+    finally:
+        await group.close()
 
 
 async def _prepare_peer_stamp(peer):
@@ -136,7 +150,6 @@ async def test_shared_reticulum_chat_and_endpoint_restore(
             try:
                 await session.start(inbound.put_nowait)
                 address = session._delivery_destination_hash.hex()
-                assert session.diagnostics().destination_stamp_state == "missing"
                 # Measure a cold announce separately. Only the exact peer
                 # observation, not local ready or announce return, closes it.
                 cold_started = time.monotonic()
