@@ -15,13 +15,13 @@ constructed, and an exchange timeout still means a genuinely stalled child
 
 A caller-abandoned submit is now coordinated over the private pipe: the
 parent writes a best-effort `Cancel` frame and keeps the submit fence
-until the child settles, the child aborts only the discovery wait (a
-cancellation landing at or after the synchronous handoff keeps the
-uncertain-handoff semantics), and a pre-handoff cancellation settles the
-durable journal retryable under a distinct `cancelled` reply category.
-The next outbound message therefore starts its own exchange deadline only
-after an abandoned one settled, and is never poisoned by a false
-handoff-unknown.
+until the child settles within the original exchange deadline (otherwise
+the worker generation fails closed). The child honors cancellation during
+pacing and discovery, before native handoff; a cancellation landing at or
+after the synchronous handoff keeps the uncertain-handoff semantics. A
+pre-handoff cancellation settles the durable journal retryable under a
+distinct `cancelled` reply category. The next outbound message starts its
+own exchange deadline only after an abandoned exchange settles.
 
 Operator-visible trade-off: a destination that never resolves now holds
 each outbound message for up to roughly three minutes before its

@@ -39,6 +39,7 @@ class WorkerChannel:
         self._failed = failed
         self._write_lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[Response]] = {}
+        self._abandoned: dict[str, tuple[asyncio.Future[Response], float]] = {}
         self.inbound: asyncio.Queue[Inbound | None] = asyncio.Queue(maxsize=64)
         self.updates: asyncio.Queue[DeliveryUpdate | None] = asyncio.Queue(maxsize=128)
         self._stopped: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -114,17 +115,15 @@ class WorkerChannel:
         except Exception:
             self._fail("Native worker channel failed or exceeded its event capacity")
 
-    def take_pending(self, request_id: str) -> asyncio.Future[Response] | None:
-        """Hand an in-flight request's future to an abandoned-exchange waiter.
+    def take_abandoned(
+        self, request_id: str
+    ) -> tuple[asyncio.Future[Response], float] | None:
+        """Transfer a written Submit's reply and original deadline to its owner.
 
-        The future stays pending and owned by the read loop, so the child's
-        late reply resolves it normally instead of a protocol failure.
+        Retain even an already-resolved future: the reader may have consumed
+        the reply immediately before the awaiting caller was cancelled.
         """
-        return self._pending.get(request_id)
-
-    def drop_pending(self, request_id: str) -> None:
-        """Forget one settled request the parent no longer waits for."""
-        self._pending.pop(request_id, None)
+        return self._abandoned.pop(request_id, None)
 
     async def send_cancel(self, request_id: str) -> None:
         """Best-effort Cancel write; a dead channel makes it a no-op."""
@@ -155,8 +154,9 @@ class WorkerChannel:
         future.add_done_callback(self._observe)
         self._pending[request.request_id] = future
         written = False
+        deadline = asyncio.get_running_loop().time() + timeout
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout_at(deadline):
                 async with self._write_lock:
                     if not self.connected:
                         raise LxmfSendError(
@@ -169,6 +169,8 @@ class WorkerChannel:
                     await self._process.stdin.drain()
                 return await asyncio.shield(future)
         except asyncio.CancelledError:
+            if isinstance(request, Submit) and written:
+                self._abandoned[request.request_id] = (future, deadline)
             raise
         except TimeoutError:
             if isinstance(request, Submit) and written:

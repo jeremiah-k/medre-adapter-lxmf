@@ -1710,9 +1710,10 @@ class LxmfSession:
         outcome; no message is constructed or handed to the router during
         this wait, so a later attempt can never duplicate the handoff.
 
-        A set *cancel_event* aborts only this wait (before any message
-        construction); pacing and a resolved handoff are never cancelled.
+        A set *cancel_event* aborts before native message construction.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise LxmfSendCancelled()
         identity = rns.Identity.recall(destination)
         if identity is not None:
             return identity
@@ -1723,6 +1724,8 @@ class LxmfSession:
                     if cancel_event is not None and cancel_event.is_set():
                         raise LxmfSendCancelled()
                     await asyncio.sleep(0.05)
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise LxmfSendCancelled()
                     identity = rns.Identity.recall(destination)
         except asyncio.CancelledError:
             raise
@@ -1797,13 +1800,25 @@ class LxmfSession:
             # spaced by message_delay_seconds.  The delay applies once per
             # send_text() call, not per retry attempt.
             if self._config.message_delay_seconds > 0:
-                await asyncio.sleep(self._config.message_delay_seconds)
+                if cancel_event is None:
+                    await asyncio.sleep(self._config.message_delay_seconds)
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            cancel_event.wait(), self._config.message_delay_seconds
+                        )
+                    except TimeoutError:
+                        pass
+            if cancel_event is not None and cancel_event.is_set():
+                raise LxmfSendCancelled()
 
             dest_identity = await self._destination_identity(
                 RNS, dest_bytes, cancel_event=cancel_event
             )
             last_exc: Exception | None = None
             for attempt in range(1, _SEND_MAX_RETRIES + 1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LxmfSendCancelled()
                 try:
                     # Construct destination inside the retry block so that
                     # construction errors are caught and classified.

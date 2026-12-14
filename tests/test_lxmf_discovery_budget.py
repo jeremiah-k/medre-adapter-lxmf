@@ -235,40 +235,34 @@ class TestColdDiscoveryBudget:
         mock_router.handle_outbound.assert_not_called()
         assert session._outbound_deliveries == {}
 
-    async def test_cancel_event_after_resolution_is_a_noop(self, monkeypatch) -> None:
-        """A cancel landing after discovery resolved never aborts the handoff."""
-        schedule = _RecallSchedule(calls_before_identity=0)  # immediate identity
-        cancel_event = asyncio.Event()
-        cancel_event.set()
-        session, mock_rns, mock_router, exc, result, elapsed = await _send_once(
+    async def test_cancel_during_pacing_with_cached_identity(self, monkeypatch):
+        """A cached path does not bypass cancellation before construction."""
+        event = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.05, event.set)
+        _, rns, router, exc, result, elapsed = await _send_once(
             monkeypatch,
-            recall_schedule=schedule,
-            budget=5.0,
-            cancel_event=cancel_event,
-        )
-        assert exc is None
-        native_id, _state = result  # type: ignore[misc]
-        assert native_id is not None
-        assert mock_router.handle_outbound.call_count == 1
-
-    async def test_pacing_survives_a_preset_cancellation_event(
-        self, monkeypatch
-    ) -> None:
-        """Cancellation aborts discovery only; the pacing delay runs in full."""
-        schedule = _RecallSchedule(calls_before_identity=None)  # never resolves
-        cancel_event = asyncio.Event()
-        cancel_event.set()
-        session, mock_rns, mock_router, exc, elapsed = (None,) * 5
-        session, mock_rns, mock_router, exc, _result, elapsed = await _send_once(
-            monkeypatch,
-            recall_schedule=schedule,
-            budget=5.0,
-            cancel_event=cancel_event,
-            delay=0.5,
+            recall_schedule=_RecallSchedule(0),
+            budget=5,
+            cancel_event=event,
+            delay=3,
         )
         assert isinstance(exc, LxmfSendCancelled)
-        # The pacing sleep completed before the discovery abort.
-        assert elapsed >= 0.45
-        assert elapsed < 5.0
-        mock_rns.Transport.request_path.assert_called_once()
-        mock_router.handle_outbound.assert_not_called()
+        assert result is None
+        assert elapsed < 1
+        rns.Transport.request_path.assert_not_called()
+        router.handle_outbound.assert_not_called()
+
+    async def test_cancel_when_identity_appears(self, monkeypatch):
+        """An already-observed Cancel wins over a newly available path."""
+        event = asyncio.Event()
+        schedule = _RecallSchedule(1)
+        asyncio.get_running_loop().call_later(0.01, event.set)
+        _, _, router, exc, result, _ = await _send_once(
+            monkeypatch,
+            recall_schedule=schedule,
+            budget=5,
+            cancel_event=event,
+        )
+        assert isinstance(exc, LxmfSendCancelled)
+        assert result is None
+        router.handle_outbound.assert_not_called()

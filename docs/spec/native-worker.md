@@ -108,7 +108,10 @@ the adapter may still apply temporary capacity backpressure. Parent Submit calls
 MUST serialize before writing to the child, so per-exchange reply deadlines do
 not include queued native pacing. The submit serialization fence MUST stay held
 until an abandoned exchange settles, so a later Submit's reply deadline never
-runs while the child still works on a cancelled request. The child MAY remain
+runs while the child still works on a cancelled request. Cancellation MUST NOT
+restart or remove the original exchange deadline: the Cancel write and reply
+settlement MUST share its remaining budget. On expiry the channel MUST fail
+closed and trigger owned cleanup before further admission. The child MAY remain
 serial for SDK safety. Real output-queue overflow or invalid control/reply
 protocol MUST fail the generation and trigger owned process cleanup. Invalid
 untrusted inbound packet fields MUST drop only that packet, not stop the worker.
@@ -276,12 +279,11 @@ bounded within the worker exchange timeout, which MUST exceed the paced
 pre-handoff worst case (delay + discovery budget + margin) so an exchange
 deadline can only mean a stalled child. An unresolved path MUST remain a
 retryable pre-handoff refusal, not permanent recipient failure or SDK
-acceptance. Cancellation MUST propagate without a native payload submission:
-the parent writes a best-effort `Cancel(request_id)` after its Submit frame
-crossed the pipe, the child services Cancel while a Submit is in flight and
-aborts only the discovery wait — pacing and a reached handoff are never
-cancelled, and a cancellation landing at or after the synchronous handoff MUST
-keep the uncertain-handoff semantics. A pre-handoff cancellation MUST settle
+acceptance. The parent writes a best-effort `Cancel(request_id)` after its
+Submit frame crossed the pipe. The child MUST honor a cancellation it observes
+before native handoff, including during pacing and discovery. Cancellation
+landing at or after the synchronous handoff MUST keep the uncertain-handoff
+semantics. A sent Cancel is not itself evidence of non-submission. A pre-handoff cancellation MUST settle
 the durable submission fence retryable and answer the distinct `cancelled`
 category; the parent swallows late replies for abandoned requests without
 surfacing success or failing the channel. Discovering a path MUST NOT retry a

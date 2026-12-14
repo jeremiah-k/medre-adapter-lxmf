@@ -317,9 +317,10 @@ async def _run(stream: BinaryIO) -> None:
                     pass
             submit_task = None
 
-        read_task: asyncio.Task[Any] | None = None
         while True:
-            if read_task is None or read_task.done():
+            # A read that completes while the Submit is settling still owns
+            # a frame; only a consumed read may be replaced.
+            if read_task is None:
                 read_task = asyncio.create_task(
                     asyncio.to_thread(read_sync, protocol_stdin)
                 )
@@ -345,7 +346,7 @@ async def _run(stream: BinaryIO) -> None:
             if isinstance(command, Stop):
                 if not 0 <= command.timeout_seconds <= 3600:
                     raise RuntimeError("Native stop deadline is invalid")
-                # A cancellation landing past discovery hands off; the fence
+                # A cancellation observed after handoff cannot undo it; the fence
                 # records that truth before the session stops.
                 await settle_in_flight()
                 await session.stop(timeout=command.timeout_seconds)

@@ -67,7 +67,7 @@ async def send(self, destination_hash, content, **kwargs):
     else:
         await asyncio.sleep(wait_for)
     native_id, state = await original(self, destination_hash, content, **kwargs)
-    if kwargs.get("delivery_context") is not None:
+    if mode != "quiet" and kwargs.get("delivery_context") is not None:
         self._delivery_state_callback(
             native_id, "delivered", kwargs["delivery_context"]
         )
@@ -277,3 +277,84 @@ class TestAlignedDeadlineWorkerPath:
             assert await wait_until(lambda: feedback.await_count >= 1, timeout=3)
         finally:
             await session.stop(timeout=5.0)
+
+    async def test_abandoned_submit_keeps_original_deadline(self, scaled_constants):
+        """A live but unresponsive child cannot hold later sends indefinitely."""
+        session = _session(delay=30.0, mode="ignorecancel")
+        await session.start()
+        try:
+            first = asyncio.create_task(session.send_text("aa" * 16, "abandoned"))
+            await asyncio.sleep(0.4)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            with pytest.raises(LxmfSendError) as refused:
+                await asyncio.wait_for(session.send_text("bb" * 16, "next"), 4)
+            assert refused.value.transient
+            assert not session.connected
+            assert session._worker.channel.failure == (
+                "Abandoned native handoff reply deadline expired"
+            )
+            assert not session._submit_lock.locked()
+        finally:
+            await session.stop(timeout=5)
+
+    async def test_reply_resolved_before_cancel_is_retained(self, scaled_constants):
+        """Cancellation between reply resolution and resumption keeps the fact."""
+        from medre.adapters.lxmf.worker_protocol import Submitted
+
+        session = _session(delay=0.2, mode="quiet")
+        await session.start()
+        try:
+            channel = session._worker.channel
+            original = channel._observe
+            caller = None
+
+            def cancel_on_reply(future):
+                original(future)
+                if not future.cancelled() and isinstance(future.result(), Submitted):
+                    caller.cancel()
+
+            channel._observe = cancel_on_reply
+            caller = asyncio.create_task(session.send_text("aa" * 16, "late"))
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+            channel._observe = original
+            await asyncio.wait_for(session._submit_lock.acquire(), 3)
+            session._submit_lock.release()
+            assert not channel._abandoned
+            assert next(iter(session._contexts.values())).native_id is not None
+            assert session.connected
+            assert (await session.send_text("bb" * 16, "next"))[0]
+        finally:
+            await session.stop(timeout=5)
+
+    async def test_completed_command_read_is_not_discarded(self, scaled_constants):
+        """Consume a read that finishes just after the Submit wait snapshot."""
+        child = _CHILD.replace(
+            "from medre.adapters.lxmf.native_worker import main",
+            """
+from medre.adapters.lxmf.native_worker import main
+original_wait = asyncio.wait
+async def race_wait(tasks, **kwargs):
+    done, pending = await original_wait(tasks, **kwargs)
+    if any(t.get_name().startswith('lxmf-native-submit-') for t in done):
+        readers = [t for t in pending if t.get_coro().__name__ == 'to_thread']
+        if readers:
+            await asyncio.wait_for(asyncio.shield(readers[0]), 3)
+    return done, pending
+asyncio.wait = race_wait
+""",
+        )
+        session = WorkerSession(
+            LxmfConfig("lxmf-discovery", message_delay_seconds=0),
+            _command=(sys.executable, "-c", child, "quiet", "0.05", str(_BUDGET)),
+        )
+        await session.start()
+        try:
+            assert (await session.send_text("aa" * 16, "first"))[0]
+            await session.refresh()
+            assert session.connected
+            assert not session.status_delayed
+        finally:
+            await session.stop(timeout=5)
