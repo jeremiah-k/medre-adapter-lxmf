@@ -283,6 +283,24 @@ async def _run(stream: BinaryIO) -> None:
 
     read_task: asyncio.Task[Message | None] | None = None
     overflow_task: asyncio.Task[bool] | None = None
+    # One Submit runs as a task so Cancel commands are serviced while its
+    # discovery wait is in flight; the durable fence settles in every path.
+    submit_task: asyncio.Task[None] | None = None
+    cancel_event: asyncio.Event | None = None
+    in_flight_request: str | None = None
+
+    async def settle_in_flight() -> None:
+        """Abort-or-finish the in-flight submit before stop, EOF or exit."""
+        nonlocal submit_task
+        if cancel_event is not None:
+            cancel_event.set()
+        if submit_task is not None:
+            try:
+                await submit_task
+            except asyncio.CancelledError:
+                pass
+        submit_task = None
+
     try:
         await session.start(message_callback=inbound if first.message_plane else None)
         if first.message_plane:
@@ -299,24 +317,6 @@ async def _run(stream: BinaryIO) -> None:
         )
         writer = asyncio.create_task(write_frames(), name="lxmf-native-writer")
         overflow_task = asyncio.create_task(overflow.wait())
-        # One Submit runs as a task so Cancel commands are serviced while its
-        # discovery wait is in flight; the durable fence settles in every path.
-        submit_task: asyncio.Task[None] | None = None
-        cancel_event: asyncio.Event | None = None
-        in_flight_request: str | None = None
-
-        async def settle_in_flight() -> None:
-            """Abort-or-finish the in-flight submit before stop, EOF or exit."""
-            nonlocal submit_task
-            if cancel_event is not None:
-                cancel_event.set()
-            if submit_task is not None:
-                try:
-                    await submit_task
-                except asyncio.CancelledError:
-                    pass
-            submit_task = None
-
         while True:
             # A read that completes while the Submit is settling still owns
             # a frame; only a consumed read may be replaced.
@@ -374,6 +374,11 @@ async def _run(stream: BinaryIO) -> None:
             else:
                 raise RuntimeError("Unexpected native command direction")
     finally:
+        # A malformed or unexpected command can leave a Submit active.
+        # Signal cancellation before yielding to any teardown, and settle
+        # its journal before retiring the SDK state it still owns.
+        if cancel_event is not None:
+            cancel_event.set()
         for task in (read_task, writer, overflow_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -381,7 +386,10 @@ async def _run(stream: BinaryIO) -> None:
             *(task for task in (read_task, writer, overflow_task) if task is not None),
             return_exceptions=True,
         )
-        await session.stop()
+        try:
+            await settle_in_flight()
+        finally:
+            await session.stop()
 
 
 def main() -> None:

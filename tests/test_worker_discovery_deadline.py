@@ -13,8 +13,10 @@ every constant down; no SDK and no networking is involved.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -25,7 +27,13 @@ from medre.adapters.lxmf import session as session_module
 from medre.adapters.lxmf import worker_session
 from medre.adapters.lxmf.errors import LxmfHandoffUnknownError, LxmfSendError
 from medre.adapters.lxmf.session_context import LxmfDeliveryContext
-from medre.adapters.lxmf.worker_protocol import Cancel, SubmitFailed, encode, read_sync
+from medre.adapters.lxmf.worker_protocol import (
+    Cancel,
+    Submit,
+    SubmitFailed,
+    encode,
+    read_sync,
+)
 from medre.adapters.lxmf.worker_session import WorkerSession
 from medre.config.adapters.lxmf import LxmfConfig
 
@@ -50,9 +58,23 @@ session_module._DESTINATION_DISCOVERY_TIMEOUT = float(sys.argv[3])
 original = LxmfSession.send_text
 mode = sys.argv[1]
 delay = float(sys.argv[2])
+teardown_started = asyncio.Event()
+submit_finished = asyncio.Event()
 async def send(self, destination_hash, content, **kwargs):
     long = destination_hash.startswith("aa")
     wait_for = delay if long else 0.2
+    if mode == "protocol-error":
+        try:
+            ev = kwargs["cancel_event"]
+            while not teardown_started.is_set():
+                if ev.is_set():
+                    raise LxmfSendCancelled()
+                await asyncio.sleep(0.01)
+            if ev.is_set():
+                raise LxmfSendCancelled()
+            return await original(self, destination_hash, content, **kwargs)
+        finally:
+            submit_finished.set()
     if mode == "cancelable":
         ev = kwargs.get("cancel_event")
         if ev is not None:
@@ -73,6 +95,13 @@ async def send(self, destination_hash, content, **kwargs):
         )
     return native_id, state
 LxmfSession.send_text = send
+if mode == "protocol-error":
+    original_stop = LxmfSession.stop
+    async def stop(self, *args, **kwargs):
+        teardown_started.set()
+        await asyncio.wait_for(submit_finished.wait(), timeout=3)
+        await original_stop(self, *args, **kwargs)
+    LxmfSession.stop = stop
 from medre.adapters.lxmf.native_worker import main
 main()
 """
@@ -210,8 +239,6 @@ class TestAlignedDeadlineWorkerPath:
         """
         session = _session(delay=30.0, storage_path=str(tmp_path))
         await session.start()
-        import sqlite3
-
         try:
             slow = asyncio.ensure_future(session.send_text("aa" * 16, "slow A"))
             await asyncio.sleep(0.4)  # frame crosses; child begins discovery
@@ -358,3 +385,29 @@ asyncio.wait = race_wait
             assert not session.status_delayed
         finally:
             await session.stop(timeout=5)
+
+
+async def test_invalid_command_aborts_submit_before_session_teardown(tmp_path):
+    """A protocol fault must retire pre-handoff work before stopping its SDK."""
+    session = _session(delay=0.5, mode="protocol-error", storage_path=str(tmp_path))
+    await session.start()
+    journal = tmp_path / ".medre-handoffs.sqlite"
+
+    def rows():
+        with closing(sqlite3.connect(journal)) as db:
+            return db.execute("SELECT status, error FROM handoffs").fetchall()
+
+    send = asyncio.create_task(session.send_text("aa" * 16, "pending"))
+    try:
+        assert await wait_until(lambda: rows() == [("dispatching", None)], timeout=3)
+        # A second Submit is forbidden while the first owns the native fence.
+        # Bypass the parent admission gate to exercise the worker's fatal path.
+        process = session._worker._process
+        process.stdin.write(encode(Submit("invalid", "invalid", "bb" * 16, "bad")))
+        await process.stdin.drain()
+        with pytest.raises(LxmfHandoffUnknownError):
+            await asyncio.wait_for(send, timeout=5)
+        assert rows() == [("retryable", "cancelled before native handoff")]
+    finally:
+        await session.stop(timeout=5)
+        await asyncio.gather(send, return_exceptions=True)

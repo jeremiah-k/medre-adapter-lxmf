@@ -21,11 +21,12 @@ pacing and discovery, before native handoff; a cancellation landing at or
 after the synchronous handoff keeps the uncertain-handoff semantics. A
 pre-handoff cancellation settles the durable journal retryable under a
 distinct `cancelled` reply category. The next outbound message starts its
-own exchange deadline only after an abandoned exchange settles.
+own exchange deadline only after an abandoned exchange settles. A command
+protocol fault also aborts or settles an active Submit before cooperative
+SDK teardown, without treating a broken channel as proof of non-submission.
 
 Operator-visible trade-off: a destination that never resolves now holds
 each outbound message for up to roughly three minutes before its
 pre-handoff failure, instead of ten seconds. A destination whose identity
-is already cached skips its own discovery wait entirely, but messages that
-were admitted earlier still queue behind an unresolved destination and wait
-for it to settle. Inbound delivery never waits behind this budget.
+is already cached skips its own discovery wait entirely, but later outbound submissions
+still queue behind an earlier unresolved destination and wait for it to settle. Inbound delivery never waits behind this budget.

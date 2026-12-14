@@ -113,8 +113,11 @@ restart or remove the original exchange deadline: the Cancel write and reply
 settlement MUST share its remaining budget. On expiry the channel MUST fail
 closed and trigger owned cleanup before further admission. The child MAY remain
 serial for SDK safety. Real output-queue overflow or invalid control/reply
-protocol MUST fail the generation and trigger owned process cleanup. Invalid
-untrusted inbound packet fields MUST drop only that packet, not stop the worker.
+protocol MUST fail the generation and trigger owned process cleanup. Before
+cooperative teardown of the native session after a command fault, the child
+MUST signal and settle any active Submit. Forced process retirement remains
+the parent's responsibility if settlement stalls. Invalid untrusted inbound
+packet fields MUST drop only that packet, not stop the worker.
 Cancelling a request caller MUST NOT detach response consumption or discard its
 pending fact context. A queued duplicate attempt MUST NOT release the first
 caller's context when it is cancelled before writing. A terminal observation
@@ -283,10 +286,11 @@ acceptance. The parent writes a best-effort `Cancel(request_id)` after its
 Submit frame crossed the pipe. The child MUST honor a cancellation it observes
 before native handoff, including during pacing and discovery. Cancellation
 landing at or after the synchronous handoff MUST keep the uncertain-handoff
-semantics. A sent Cancel is not itself evidence of non-submission. A pre-handoff cancellation MUST settle
-the durable submission fence retryable and answer the distinct `cancelled`
-category; the parent swallows late replies for abandoned requests without
-surfacing success or failing the channel. Discovering a path MUST NOT retry a
+semantics. A sent Cancel is not itself evidence of non-submission. A
+pre-handoff cancellation MUST settle the durable submission fence retryable
+and answer the distinct `cancelled` category if the channel remains usable.
+The parent consumes late replies for abandoned requests without surfacing
+success or failing the channel solely because the caller was cancelled. Discovering a path MUST NOT retry a
 message whose native handoff outcome is uncertain.
 
 The pinned LXMF endpoint state includes `lxmf/state.db`. Its committed WAL MUST be
