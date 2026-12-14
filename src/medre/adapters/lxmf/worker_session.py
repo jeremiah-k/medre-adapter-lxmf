@@ -14,6 +14,7 @@ from typing import Any
 
 import msgspec
 
+from medre.adapters.lxmf import session as _lxmf_session
 from medre.adapters.lxmf.errors import (
     LxmfConnectionError,
     LxmfHandoffUnknownError,
@@ -49,6 +50,26 @@ class _ObservationContext:
     digest: bytes
     native_id: str | None = None
     created_at: float = field(default_factory=time.monotonic)
+
+
+# Parent-side Submit exchange deadline derivation. The child resolves the
+# destination path before handoff (stamped cold discovery observed at
+# 84-135s) and then paces and hands off; the deadline must exceed that
+# worst-case pre-handoff duration so an exchange timeout can only mean a
+# genuinely stalled child — mapped to LxmfHandoffUnknownError, never to a
+# retryable failure that could duplicate the handoff.
+_SUBMIT_EXCHANGE_MIN_TIMEOUT: float = 30.0
+_SUBMIT_EXCHANGE_MARGIN: float = 30.0
+
+
+def _submit_exchange_timeout(delay_seconds: float) -> float:
+    """Bound one Submit exchange above the child's pre-handoff worst case."""
+    return max(
+        _SUBMIT_EXCHANGE_MIN_TIMEOUT,
+        delay_seconds
+        + _lxmf_session._DESTINATION_DISCOVERY_TIMEOUT
+        + _SUBMIT_EXCHANGE_MARGIN,
+    )
 
 
 class WorkerSession:
@@ -325,7 +346,9 @@ class WorkerSession:
                         delivery_method,
                         fields,
                     ),
-                    timeout=max(30.0, self._config.message_delay_seconds + 30.0),
+                    timeout=_submit_exchange_timeout(
+                        self._config.message_delay_seconds
+                    ),
                 )
             if isinstance(response, SubmitFailed):
                 if response.category == "unknown":

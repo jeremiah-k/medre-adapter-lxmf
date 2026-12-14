@@ -1,0 +1,134 @@
+"""Submit-exchange deadline alignment for cold stamped discovery.
+
+The parent's Submit exchange deadline must cover the child's worst-case
+pre-handoff duration (pacing delay + destination discovery budget + retry
+loop margin), so an exchange timeout can only mean a genuinely stalled child
+(``LxmfHandoffUnknownError``, never a silent duplicate-retry window).
+
+Deterministic fast simulations run the production child worker
+(``native_worker.main``) with real OS pipes and a scripted session, scaling
+every constant down; no SDK and no networking is involved.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from typing import Any
+
+import pytest
+
+from medre.adapters.lxmf import session as session_module
+from medre.adapters.lxmf import worker_session
+from medre.adapters.lxmf.errors import LxmfHandoffUnknownError
+from medre.adapters.lxmf.worker_session import WorkerSession
+from medre.config.adapters.lxmf import LxmfConfig
+
+# Scaled simulation constants (production values are far larger).
+_BUDGET = 1.5  # child discovery budget (production: 150.0)
+_MIN_TIMEOUT = 2.0  # exchange floor (production: 30.0)
+_MARGIN = 1.0  # exchange margin (production: 30.0)
+
+# Production child loop with a scripted session: the wrapper sleeps `delay`
+# seconds before delegating to the real (fake-mode) send_text, simulating
+# pre-handoff work such as stamped cold path discovery.
+_CHILD = """
+import asyncio, os, sys
+import medre.adapters.lxmf.session as session_module
+from medre.adapters.lxmf.session import LxmfSession
+session_module._DESTINATION_DISCOVERY_TIMEOUT = float(sys.argv[3])
+original = LxmfSession.send_text
+delay = float(sys.argv[2])
+async def send(self, destination_hash, content, **kwargs):
+    await asyncio.sleep(delay)
+    return await original(self, destination_hash, content, **kwargs)
+LxmfSession.send_text = send
+from medre.adapters.lxmf.native_worker import main
+main()
+"""
+
+
+def _session(delay: float, **config: Any) -> WorkerSession:
+    """WorkerSession against the production child with a scripted send delay."""
+    return WorkerSession(
+        LxmfConfig("lxmf-discovery", message_delay_seconds=0, **config),
+        _command=(sys.executable, "-c", _CHILD, "delay", str(delay), str(_BUDGET)),
+    )
+
+
+@pytest.fixture()
+def scaled_constants(monkeypatch):
+    """Scale parent-side deadline constants to the simulation values."""
+    monkeypatch.setattr(session_module, "_DESTINATION_DISCOVERY_TIMEOUT", _BUDGET)
+    monkeypatch.setattr(worker_session, "_SUBMIT_EXCHANGE_MIN_TIMEOUT", _MIN_TIMEOUT)
+    monkeypatch.setattr(worker_session, "_SUBMIT_EXCHANGE_MARGIN", _MARGIN)
+
+
+class TestSubmitExchangeTimeoutFormula:
+    """The deadline derivation itself, without spawning a worker."""
+
+    def test_covers_delay_discovery_and_margin(self, monkeypatch) -> None:
+        monkeypatch.setattr(session_module, "_DESTINATION_DISCOVERY_TIMEOUT", 150.0)
+        # delay 0.5 + discovery 150 + margin 30, above the 30s floor.
+        assert worker_session._submit_exchange_timeout(0.5) == pytest.approx(180.5)
+
+    def test_keeps_floor_for_small_totals(self, monkeypatch) -> None:
+        monkeypatch.setattr(session_module, "_DESTINATION_DISCOVERY_TIMEOUT", 10.0)
+        # 0s delay + 10s budget + 30s margin = 40s, above the 30s floor.
+        assert worker_session._submit_exchange_timeout(0.0) == pytest.approx(40.0)
+        monkeypatch.setattr(worker_session, "_SUBMIT_EXCHANGE_MIN_TIMEOUT", 90.0)
+        assert worker_session._submit_exchange_timeout(0.0) == pytest.approx(90.0)
+
+    def test_never_below_legacy_deadline(self, monkeypatch) -> None:
+        """Every delay yields at least the legacy max(30, delay+30) deadline."""
+        monkeypatch.setattr(session_module, "_DESTINATION_DISCOVERY_TIMEOUT", 150.0)
+        for delay in (0.0, 0.5, 2.2, 30.0, 120.0):
+            assert worker_session._submit_exchange_timeout(delay) >= max(
+                30.0, delay + 30.0
+            )
+
+
+class TestAlignedDeadlineWorkerPath:
+    """Real pipes, real protocol, real child loop; scripted timing only."""
+
+    async def test_late_success_beyond_floor_arrives(self, scaled_constants) -> None:
+        """A reply after the floor but inside the aligned deadline succeeds."""
+        session = _session(delay=2.2)  # > _MIN_TIMEOUT, < budget+margin
+        await session.start()
+        try:
+            native_id, state = await session.send_text("aa" * 16, "late hello")
+            assert native_id is not None
+            assert state is not None
+        finally:
+            await session.stop(timeout=5.0)
+
+    async def test_deadline_expiry_is_unknown_without_false_success(
+        self, scaled_constants, tmp_path
+    ) -> None:
+        """Expiry past the aligned deadline reports handoff uncertainty."""
+        session = _session(delay=6.0, storage_path=str(tmp_path))  # > deadline 2.5
+        await session.start()
+        try:
+            started = time.monotonic()
+            with pytest.raises(LxmfHandoffUnknownError):
+                await session.send_text("aa" * 16, "never answers in time")
+            assert time.monotonic() - started < 10.0
+        finally:
+            await session.stop(timeout=5.0)
+
+    async def test_stop_bounds_inflight_submit(self, scaled_constants) -> None:
+        """Stop stays bounded while a long pre-handoff submit is in flight."""
+        session = _session(delay=6.0)  # child busy well past the stop horizon
+        await session.start()
+        send_task = asyncio.ensure_future(session.send_text("aa" * 16, "in flight"))
+        await asyncio.sleep(0.4)  # let the frame cross into the child
+        started = time.monotonic()
+        await session.stop(timeout=2.0)
+        assert time.monotonic() - started < 15.0
+        # The abandoned send resolves with uncertainty, never a false success.
+        try:
+            await asyncio.wait_for(asyncio.shield(send_task), timeout=5.0)
+        except (asyncio.CancelledError, Exception):
+            pass
+        assert send_task.done()

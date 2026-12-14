@@ -157,7 +157,11 @@ _RECONNECT_JITTER_FRACTION: float = 0.25  # ±25 %
 
 # Outbound delivery retry.
 _SEND_MAX_RETRIES: int = 3
-_DESTINATION_DISCOVERY_TIMEOUT: float = 10.0
+# Pre-handoff destination discovery budget. Enforced network stamps couple
+# cold path resolution to a proof-of-work round-trip observed at 84-135s;
+# the budget must cover that envelope so the first message on a cold
+# destination hands off once instead of failing as retryable-before-handoff.
+_DESTINATION_DISCOVERY_TIMEOUT: float = 150.0
 
 # Maximum tracked outbound deliveries before oldest are evicted.
 # Prevents unbounded dict growth in long-duration runs where
@@ -1695,9 +1699,11 @@ class LxmfSession:
         """Resolve a valid contact before any native message submission.
 
         Reticulum's cache can be empty or still converging after startup. Ask
-        the native transport for the path once and wait within the worker's
-        exchange budget. Missing discovery is a retryable pre-handoff outcome;
-        no message is constructed or handed to the router during this wait.
+        the native transport for the path once and wait up to
+        ``_DESTINATION_DISCOVERY_TIMEOUT`` for the stamped cold-discovery
+        envelope to resolve. Missing discovery is a retryable pre-handoff
+        outcome; no message is constructed or handed to the router during
+        this wait, so a later attempt can never duplicate the handoff.
         """
         identity = rns.Identity.recall(destination)
         if identity is not None:
