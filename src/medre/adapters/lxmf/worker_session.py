@@ -14,6 +14,7 @@ from typing import Any
 
 import msgspec
 
+from medre.adapters.lxmf import session as _lxmf_session
 from medre.adapters.lxmf.errors import (
     LxmfConnectionError,
     LxmfHandoffUnknownError,
@@ -29,6 +30,7 @@ from medre.adapters.lxmf.session import (
 from medre.adapters.lxmf.session_context import LxmfDeliveryContext
 from medre.adapters.lxmf.worker_protocol import (
     GetStatus,
+    Response,
     Status,
     Submit,
     SubmitFailed,
@@ -49,6 +51,26 @@ class _ObservationContext:
     digest: bytes
     native_id: str | None = None
     created_at: float = field(default_factory=time.monotonic)
+
+
+# Parent-side Submit exchange deadline derivation. The child resolves the
+# destination path before handoff (stamped cold discovery observed at
+# 84-135s) and then paces and hands off; the deadline must exceed that
+# worst-case pre-handoff duration so an exchange timeout can only mean a
+# genuinely stalled child — mapped to LxmfHandoffUnknownError, never to a
+# retryable failure that could duplicate the handoff.
+_SUBMIT_EXCHANGE_MIN_TIMEOUT: float = 30.0
+_SUBMIT_EXCHANGE_MARGIN: float = 30.0
+
+
+def _submit_exchange_timeout(delay_seconds: float) -> float:
+    """Bound one Submit exchange above the child's pre-handoff worst case."""
+    return max(
+        _SUBMIT_EXCHANGE_MIN_TIMEOUT,
+        delay_seconds
+        + _lxmf_session._DESTINATION_DISCOVERY_TIMEOUT
+        + _SUBMIT_EXCHANGE_MARGIN,
+    )
 
 
 class WorkerSession:
@@ -294,45 +316,56 @@ class WorkerSession:
             raise LxmfSendError(
                 "Native payload violates the plain-data wire contract", transient=False
             ) from None
-        self._expire_feedback_contexts()
-        record = self._contexts.get(operation_id)
-        owns_context = record is None
-        if record is None:
-            if len(self._contexts) >= 1000:
-                raise LxmfSendError(
-                    "Native feedback capacity is full before submission", transient=True
-                )
-            record = _ObservationContext(delivery_context, digest)
-            self._contexts[operation_id] = record
-        elif record.digest != digest:
-            raise LxmfSendError(
-                "Attempt payload conflicts with its native handoff fence",
-                transient=False,
-            )
+        record: _ObservationContext | None = None
+        owns_context = False
         entered_exchange = False
+        request_id = uuid.uuid4().hex
+        lock_held = False
         try:
             # The child processes Submits serially. Keep queueing outside
             # the exchange deadline so ordinary fan-out cannot kill the worker.
-            async with self._submit_lock:
-                entered_exchange = True
-                response = await worker.channel.exchange(
-                    Submit(
-                        uuid.uuid4().hex,
-                        operation_id,
-                        destination_hash,
-                        content,
-                        title,
-                        delivery_method,
-                        fields,
-                    ),
-                    timeout=max(30.0, self._config.message_delay_seconds + 30.0),
+            await self._submit_lock.acquire()
+            lock_held = True
+            if worker is not self._worker or not self.connected:
+                raise LxmfSendError(
+                    "Native worker retired before submission", transient=True
                 )
+            self._expire_feedback_contexts()
+            record = self._contexts.get(operation_id)
+            owns_context = record is None
+            if record is None:
+                if len(self._contexts) >= 1000:
+                    raise LxmfSendError(
+                        "Native feedback capacity is full before submission",
+                        transient=True,
+                    )
+                record = _ObservationContext(delivery_context, digest)
+                self._contexts[operation_id] = record
+            elif record.digest != digest:
+                raise LxmfSendError(
+                    "Attempt payload conflicts with its native handoff fence",
+                    transient=False,
+                )
+            entered_exchange = True
+            response = await worker.channel.exchange(
+                Submit(
+                    request_id,
+                    operation_id,
+                    destination_hash,
+                    content,
+                    title,
+                    delivery_method,
+                    fields,
+                ),
+                timeout=_submit_exchange_timeout(self._config.message_delay_seconds),
+            )
             if isinstance(response, SubmitFailed):
                 if response.category == "unknown":
                     raise LxmfHandoffUnknownError(response.error)
                 self._contexts.pop(operation_id, None)
                 raise LxmfSendError(
-                    response.error, transient=response.category == "transient"
+                    response.error,
+                    transient=response.category in ("transient", "cancelled"),
                 )
             if not isinstance(response, Submitted):
                 worker.channel._fail(
@@ -345,20 +378,27 @@ class WorkerSession:
             ):
                 worker.channel._fail("Contradictory native handoff identity")
                 raise LxmfHandoffUnknownError()
-            record.native_id = response.native_message_id
+            if response.native_message_id is not None:
+                record.native_id = response.native_message_id
             return response.native_message_id, response.state
         except asyncio.CancelledError:
-            # A waiter cancelled before acquiring the Submit lock cannot have
-            # written a frame and must not consume feedback capacity.
-            if (
-                not entered_exchange
-                and owns_context
-                and self._contexts.get(operation_id) is record
-            ):
+            abandoned = (
+                worker.channel.take_abandoned(request_id)
+                if entered_exchange and lock_held
+                else None
+            )
+            if abandoned is not None:
+                # Transfer the original deadline and reply, not just the lock.
+                self._hand_off_cancelled_exchange(
+                    worker, request_id, operation_id, abandoned
+                )
+                lock_held = False
+            elif owns_context and self._contexts.get(operation_id) is record:
                 self._contexts.pop(operation_id, None)
             raise
         except WorkerProtocolError:
-            self._contexts.pop(operation_id, None)
+            if owns_context and self._contexts.get(operation_id) is record:
+                self._contexts.pop(operation_id, None)
             raise LxmfSendError(
                 "Native payload violates the plain-data wire contract", transient=False
             ) from None
@@ -366,8 +406,91 @@ class WorkerSession:
             self._last_error = str(exc)
             raise
         except LxmfSendError:
-            self._contexts.pop(operation_id, None)
+            if owns_context and self._contexts.get(operation_id) is record:
+                self._contexts.pop(operation_id, None)
             raise
+        finally:
+            if lock_held:
+                self._submit_lock.release()
+
+    def _hand_off_cancelled_exchange(
+        self,
+        worker: NativeWorker,
+        request_id: str,
+        operation_id: str,
+        abandoned: tuple[asyncio.Future[Response], float],
+    ) -> None:
+        """Coordinate one abandoned exchange without blocking its caller.
+
+        A detached settlement task writes the best-effort Cancel, awaits the
+        child's late reply (cancelled or — when the cancellation landed past
+        discovery — an honest Submitted fact), records the native identity
+        for exact-attempt correlation, and only then releases the submit
+        fence. It never surfaces a return value: the caller was cancelled.
+        """
+        task = asyncio.create_task(
+            self._settle_cancelled_exchange(
+                worker, request_id, operation_id, abandoned
+            ),
+            name=f"lxmf-submit-settlement-{request_id}",
+        )
+        self._consumers.append(task)
+        task.add_done_callback(
+            lambda finished: self._on_settlement_done(worker, finished)
+        )
+
+    def _on_settlement_done(
+        self, worker: NativeWorker, task: asyncio.Task[None]
+    ) -> None:
+        """Retire the transferred fence even if the task never began."""
+        try:
+            if task in self._consumers:
+                self._consumers.remove(task)
+            if task.cancelled() or task.exception() is not None:
+                channel = worker.channel
+                if channel is not None:
+                    channel._fail("Abandoned native handoff settlement interrupted")
+        finally:
+            self._submit_lock.release()
+
+    async def _settle_cancelled_exchange(
+        self,
+        worker: NativeWorker,
+        request_id: str,
+        operation_id: str,
+        abandoned: tuple[asyncio.Future[Response], float],
+    ) -> None:
+        channel = worker.channel
+        assert channel is not None
+        future, deadline = abandoned
+        try:
+            async with asyncio.timeout_at(deadline):
+                if not future.done():
+                    await channel.send_cancel(request_id)
+                reply = await asyncio.shield(future)
+                if isinstance(reply, Submitted):
+                    record = self._contexts.get(operation_id)
+                    if record is not None:
+                        if (
+                            record.native_id is not None
+                            and reply.native_message_id not in (None, record.native_id)
+                        ):
+                            channel._fail("Contradictory native handoff identity")
+                        elif reply.native_message_id is not None:
+                            record.native_id = reply.native_message_id
+                elif isinstance(reply, SubmitFailed):
+                    if reply.category != "unknown":
+                        self._contexts.pop(operation_id, None)
+                else:
+                    channel._fail("Native submission returned the wrong response type")
+        except TimeoutError:
+            # _fail closes admission synchronously and schedules owned worker
+            # cleanup. The next waiter cannot submit to this generation.
+            channel._fail("Abandoned native handoff reply deadline expired")
+        except (ConnectionError, OSError):
+            channel._fail("Native cancellation pipe failed")
+        except LxmfHandoffUnknownError:
+            pass  # Channel failure already established uncertainty.
 
     async def refresh(self) -> None:
         """Refresh local diagnostics only when explicitly requested by a caller."""

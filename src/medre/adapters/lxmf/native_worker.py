@@ -13,8 +13,13 @@ from typing import Any, BinaryIO, Literal, cast
 
 from medre.core.observability.sanitization import sanitize_error
 
-from medre.adapters.lxmf.errors import LxmfHandoffUnknownError, LxmfSendError
+from medre.adapters.lxmf.errors import (
+    LxmfHandoffUnknownError,
+    LxmfSendCancelled,
+    LxmfSendError,
+)
 from medre.adapters.lxmf.worker_protocol import (
+    Cancel,
     DeliveryUpdate,
     Failed,
     GetStatus,
@@ -180,7 +185,9 @@ async def _run(stream: BinaryIO) -> None:
             finally:
                 output.task_done()
 
-    async def submit(command: Submit) -> None:
+    async def submit(
+        command: Submit, cancel_event: asyncio.Event | None = None
+    ) -> None:
         """Commit exact-attempt fences before acknowledging native acceptance."""
         assert profile is not None
         try:
@@ -194,6 +201,7 @@ async def _run(stream: BinaryIO) -> None:
                 )
             )
             record = profile.begin(command.operation_id, digest)
+            cancelled = False
             if record is None:
                 try:
                     native_id, state = await session.send_text(
@@ -203,8 +211,20 @@ async def _run(stream: BinaryIO) -> None:
                         delivery_method=command.delivery_method,
                         fields=command.fields,
                         delivery_context=command.operation_id,
+                        cancel_event=cancel_event,
                     )
                     record = SubmissionRecord("accepted", native_id, state.value, None)
+                except LxmfSendCancelled:
+                    # Aborted strictly before message construction: nothing
+                    # reached the router. Settle the fence retryable so no
+                    # later attempt is suppressed, and answer distinctly.
+                    cancelled = True
+                    record = SubmissionRecord(
+                        "retryable",
+                        None,
+                        "unmapped",
+                        "cancelled before native handoff",
+                    )
                 except LxmfHandoffUnknownError:
                     record = SubmissionRecord("unknown", None, "unmapped", None)
                 except LxmfSendError as exc:
@@ -226,11 +246,18 @@ async def _run(stream: BinaryIO) -> None:
                     )
                 )
             else:
-                category: Literal["transient", "permanent", "unknown"] = (
-                    "unknown"
-                    if record.status == "unknown"
-                    else "transient" if record.status == "retryable" else "permanent"
-                )
+                if cancelled:
+                    category: Literal[
+                        "transient", "permanent", "unknown", "cancelled"
+                    ] = "cancelled"
+                else:
+                    category = (
+                        "unknown"
+                        if record.status == "unknown"
+                        else (
+                            "transient" if record.status == "retryable" else "permanent"
+                        )
+                    )
                 error = (
                     record.error
                     or f"LXMF handoff outcome unknown (operation {command.operation_id}); automatic retry suppressed"
@@ -256,6 +283,24 @@ async def _run(stream: BinaryIO) -> None:
 
     read_task: asyncio.Task[Message | None] | None = None
     overflow_task: asyncio.Task[bool] | None = None
+    # One Submit runs as a task so Cancel commands are serviced while its
+    # discovery wait is in flight; the durable fence settles in every path.
+    submit_task: asyncio.Task[None] | None = None
+    cancel_event: asyncio.Event | None = None
+    in_flight_request: str | None = None
+
+    async def settle_in_flight() -> None:
+        """Abort-or-finish the in-flight submit before stop, EOF or exit."""
+        nonlocal submit_task
+        if cancel_event is not None:
+            cancel_event.set()
+        if submit_task is not None:
+            try:
+                await submit_task
+            except asyncio.CancelledError:
+                pass
+        submit_task = None
+
     try:
         await session.start(message_callback=inbound if first.message_plane else None)
         if first.message_plane:
@@ -273,22 +318,37 @@ async def _run(stream: BinaryIO) -> None:
         writer = asyncio.create_task(write_frames(), name="lxmf-native-writer")
         overflow_task = asyncio.create_task(overflow.wait())
         while True:
-            read_task = asyncio.create_task(
-                asyncio.to_thread(read_sync, protocol_stdin)
-            )
-            done, _ = await asyncio.wait(
-                {read_task, writer, overflow_task}, return_when=asyncio.FIRST_COMPLETED
-            )
+            # A read that completes while the Submit is settling still owns
+            # a frame; only a consumed read may be replaced.
+            if read_task is None:
+                read_task = asyncio.create_task(
+                    asyncio.to_thread(read_sync, protocol_stdin)
+                )
+            wait_set = {read_task, writer, overflow_task}
+            if submit_task is not None:
+                wait_set.add(submit_task)
+            done, _ = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
             if overflow_task in done or writer in done:
                 # Hard termination is owned by the parent. Exiting directly
                 # prevents a blocked pipe writer/default executor from hanging.
                 os._exit(3)
+            if submit_task is not None and submit_task in done:
+                submit_task = None
+                cancel_event = None
+                in_flight_request = None
+                if read_task not in done:
+                    continue
             command = read_task.result()
+            read_task = None
             if command is None:
+                await settle_in_flight()
                 return
             if isinstance(command, Stop):
                 if not 0 <= command.timeout_seconds <= 3600:
                     raise RuntimeError("Native stop deadline is invalid")
+                # A cancellation observed after handoff cannot undo it; the fence
+                # records that truth before the session stops.
+                await settle_in_flight()
                 await session.stop(timeout=command.timeout_seconds)
                 await output.join()
                 _write(stream, Stopped())
@@ -296,12 +356,29 @@ async def _run(stream: BinaryIO) -> None:
             if not first.message_plane:
                 raise RuntimeError("Native worker requires a stop frame")
             if isinstance(command, Submit):
-                await submit(command)
+                if submit_task is not None:
+                    raise RuntimeError("Concurrent native submission")
+                cancel_event = asyncio.Event()
+                in_flight_request = command.request_id
+                submit_task = asyncio.create_task(
+                    submit(command, cancel_event),
+                    name=f"lxmf-native-submit-{command.request_id}",
+                )
+            elif isinstance(command, Cancel):
+                if submit_task is not None and command.request_id == in_flight_request:
+                    cancel_event.set()
+                # A stale or unknown Cancel needs no reply: its parent has
+                # already abandoned the request and swallows any late frame.
             elif isinstance(command, GetStatus):
                 enqueue(Status(command.request_id, snapshot()))
             else:
                 raise RuntimeError("Unexpected native command direction")
     finally:
+        # A malformed or unexpected command can leave a Submit active.
+        # Signal cancellation before yielding to any teardown, and settle
+        # its journal before retiring the SDK state it still owns.
+        if cancel_event is not None:
+            cancel_event.set()
         for task in (read_task, writer, overflow_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -309,7 +386,10 @@ async def _run(stream: BinaryIO) -> None:
             *(task for task in (read_task, writer, overflow_task) if task is not None),
             return_exceptions=True,
         )
-        await session.stop()
+        try:
+            await settle_in_flight()
+        finally:
+            await session.stop()
 
 
 def main() -> None:
