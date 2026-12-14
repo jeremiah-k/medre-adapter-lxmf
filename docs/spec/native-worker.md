@@ -106,13 +106,16 @@ handoff journal or imply non-delivery: any later unmatched terminal fact cannot
 be attributed to a different attempt. At sustained rates exceeding this bound,
 the adapter may still apply temporary capacity backpressure. Parent Submit calls
 MUST serialize before writing to the child, so per-exchange reply deadlines do
-not include queued native pacing. The child MAY remain serial for SDK safety.
-Real output-queue overflow or invalid control/reply protocol MUST fail the
-generation and trigger owned process cleanup. Invalid untrusted inbound packet
-fields MUST drop only that packet, not stop the worker. Cancelling a request
-caller MUST NOT detach response consumption or discard its pending fact context.
-A queued duplicate attempt MUST NOT release the first caller's context when it
-is cancelled before writing. A terminal observation MUST release its context
+not include queued native pacing. The submit serialization fence MUST stay held
+until an abandoned exchange settles, so a later Submit's reply deadline never
+runs while the child still works on a cancelled request. The child MAY remain
+serial for SDK safety. Real output-queue overflow or invalid control/reply
+protocol MUST fail the generation and trigger owned process cleanup. Invalid
+untrusted inbound packet fields MUST drop only that packet, not stop the worker.
+Cancelling a request caller MUST NOT detach response consumption or discard its
+pending fact context. A queued duplicate attempt MUST NOT release the first
+caller's context when it is cancelled before writing. A terminal observation
+MUST release its context
 even when the host feedback callback raises; that exception MUST be logged, not
 translated into a successful delivery. Feedback diagnostics MUST expire stale
 contexts without requiring another outbound submission.
@@ -269,10 +272,20 @@ and storage profiles.
 
 A syntactically valid destination absent from the native identity cache MUST
 trigger a native path request before message construction. Discovery MUST be
-bounded within the worker exchange timeout. An unresolved path MUST remain a
-retryable pre-handoff refusal, not permanent recipient failure or SDK acceptance.
-Cancellation MUST propagate without a native payload submission. Discovering a
-path MUST NOT retry a message whose native handoff outcome is uncertain.
+bounded within the worker exchange timeout, which MUST exceed the paced
+pre-handoff worst case (delay + discovery budget + margin) so an exchange
+deadline can only mean a stalled child. An unresolved path MUST remain a
+retryable pre-handoff refusal, not permanent recipient failure or SDK
+acceptance. Cancellation MUST propagate without a native payload submission:
+the parent writes a best-effort `Cancel(request_id)` after its Submit frame
+crossed the pipe, the child services Cancel while a Submit is in flight and
+aborts only the discovery wait — pacing and a reached handoff are never
+cancelled, and a cancellation landing at or after the synchronous handoff MUST
+keep the uncertain-handoff semantics. A pre-handoff cancellation MUST settle
+the durable submission fence retryable and answer the distinct `cancelled`
+category; the parent swallows late replies for abandoned requests without
+surfacing success or failing the channel. Discovering a path MUST NOT retry a
+message whose native handoff outcome is uncertain.
 
 The pinned LXMF endpoint state includes `lxmf/state.db`. Its committed WAL MUST be
 captured through the SQLite backup protocol, without copying transient WAL/SHM

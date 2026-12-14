@@ -16,12 +16,16 @@ import asyncio
 import sys
 import time
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from medre_lxmf_tests.helpers.async_utils import wait_until
 
 from medre.adapters.lxmf import session as session_module
 from medre.adapters.lxmf import worker_session
-from medre.adapters.lxmf.errors import LxmfHandoffUnknownError
+from medre.adapters.lxmf.errors import LxmfHandoffUnknownError, LxmfSendError
+from medre.adapters.lxmf.session_context import LxmfDeliveryContext
+from medre.adapters.lxmf.worker_protocol import Cancel, SubmitFailed, encode, read_sync
 from medre.adapters.lxmf.worker_session import WorkerSession
 from medre.config.adapters.lxmf import LxmfConfig
 
@@ -30,31 +34,69 @@ _BUDGET = 1.5  # child discovery budget (production: 150.0)
 _MIN_TIMEOUT = 2.0  # exchange floor (production: 30.0)
 _MARGIN = 1.0  # exchange margin (production: 30.0)
 
-# Production child loop with a scripted session: the wrapper sleeps `delay`
-# seconds before delegating to the real (fake-mode) send_text, simulating
-# pre-handoff work such as stamped cold path discovery.
+# Production child loop with a scripted session. Modes:
+# - "cancelable": sleeps `delay` for "aa…"-prefixed destinations (0.2s
+#   otherwise) while racing the discovery cancellation event — a cancellation
+#   aborts with LxmfSendCancelled exactly like real discovery; anything past
+#   that point hands off.
+# - "ignorecancel": sleeps `delay` ignoring the event, then hands off —
+#   simulating a cancellation that lands at/after the synchronous handoff.
 _CHILD = """
-import asyncio, os, sys
+import asyncio, sys
 import medre.adapters.lxmf.session as session_module
+from medre.adapters.lxmf.errors import LxmfSendCancelled
 from medre.adapters.lxmf.session import LxmfSession
 session_module._DESTINATION_DISCOVERY_TIMEOUT = float(sys.argv[3])
 original = LxmfSession.send_text
+mode = sys.argv[1]
 delay = float(sys.argv[2])
 async def send(self, destination_hash, content, **kwargs):
-    await asyncio.sleep(delay)
-    return await original(self, destination_hash, content, **kwargs)
+    long = destination_hash.startswith("aa")
+    wait_for = delay if long else 0.2
+    if mode == "cancelable":
+        ev = kwargs.get("cancel_event")
+        if ev is not None:
+            sleeper = asyncio.ensure_future(asyncio.sleep(wait_for))
+            waiter = asyncio.ensure_future(ev.wait())
+            done, _ = await asyncio.wait(
+                {sleeper, waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            waiter.cancel()
+            if ev.is_set():
+                raise LxmfSendCancelled()
+    else:
+        await asyncio.sleep(wait_for)
+    native_id, state = await original(self, destination_hash, content, **kwargs)
+    if kwargs.get("delivery_context") is not None:
+        self._delivery_state_callback(
+            native_id, "delivered", kwargs["delivery_context"]
+        )
+    return native_id, state
 LxmfSession.send_text = send
 from medre.adapters.lxmf.native_worker import main
 main()
 """
 
 
-def _session(delay: float, **config: Any) -> WorkerSession:
+def _session(delay: float, mode: str = "cancelable", **config: Any) -> WorkerSession:
     """WorkerSession against the production child with a scripted send delay."""
     return WorkerSession(
         LxmfConfig("lxmf-discovery", message_delay_seconds=0, **config),
-        _command=(sys.executable, "-c", _CHILD, "delay", str(delay), str(_BUDGET)),
+        _command=(sys.executable, "-c", _CHILD, mode, str(delay), str(_BUDGET)),
     )
+
+
+def _delivery_context(attempt: str, channel: str) -> LxmfDeliveryContext:
+    """A parent-side exact-attempt provenance like the adapter's own."""
+    from test_lxmf_delivery_observations import _rendering_result
+
+    result = _rendering_result(
+        event_id=f"event-{attempt}",
+        channel=channel,
+        plan_id="plan",
+        outbox_id=f"outbox-{attempt}",
+    )
+    return LxmfDeliveryContext(result.attempt_provenance, result.target_channel)
 
 
 @pytest.fixture()
@@ -63,6 +105,24 @@ def scaled_constants(monkeypatch):
     monkeypatch.setattr(session_module, "_DESTINATION_DISCOVERY_TIMEOUT", _BUDGET)
     monkeypatch.setattr(worker_session, "_SUBMIT_EXCHANGE_MIN_TIMEOUT", _MIN_TIMEOUT)
     monkeypatch.setattr(worker_session, "_SUBMIT_EXCHANGE_MARGIN", _MARGIN)
+
+
+class TestProtocolFrames:
+    """The cancellation vocabulary survives the private pipe unchanged."""
+
+    def test_cancel_frame_roundtrips(self) -> None:
+        frame = encode(Cancel("request-1"))
+        import io
+
+        assert read_sync(io.BytesIO(frame)) == Cancel("request-1")
+
+    def test_cancelled_category_roundtrips(self) -> None:
+        failed = SubmitFailed("request-1", "cancelled", "pre-handoff")
+        import io
+
+        decoded = read_sync(io.BytesIO(encode(failed)))
+        assert decoded == failed
+        assert decoded.category == "cancelled"
 
 
 class TestSubmitExchangeTimeoutFormula:
@@ -126,9 +186,94 @@ class TestAlignedDeadlineWorkerPath:
         started = time.monotonic()
         await session.stop(timeout=2.0)
         assert time.monotonic() - started < 15.0
-        # The abandoned send resolves with uncertainty, never a false success.
-        try:
+        # The abandoned send resolves with the specified uncertainty/failure —
+        # handoff-unknown for a stalled child, cancelled/transient for a
+        # pre-handoff abort, never a successful return.
+        with pytest.raises(
+            (LxmfHandoffUnknownError, asyncio.CancelledError, LxmfSendError)
+        ):
             await asyncio.wait_for(asyncio.shield(send_task), timeout=5.0)
-        except (asyncio.CancelledError, Exception):
-            pass
         assert send_task.done()
+        # Reject a successful return: an abandoned attempt always ends in an
+        # exception (handoff-unknown, cancellation or a pre-handoff failure).
+        if not send_task.cancelled():
+            assert send_task.exception() is not None
+
+    async def test_cancel_aborts_child_and_next_submit_is_not_poisoned(
+        self, scaled_constants, tmp_path
+    ) -> None:
+        """A cancelled cold submit frees the worker without poisoning the next.
+
+        Regression: cancelling A used to leave the child occupied for its full
+        discovery window while B started its own exchange deadline — B then
+        surfaced a false handoff-unknown (permanent) through adapter.deliver.
+        """
+        session = _session(delay=30.0, storage_path=str(tmp_path))
+        await session.start()
+        import sqlite3
+
+        try:
+            slow = asyncio.ensure_future(session.send_text("aa" * 16, "slow A"))
+            await asyncio.sleep(0.4)  # frame crosses; child begins discovery
+            slow.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
+            # The next submit starts only after A settled: fast reply, no
+            # false handoff-unknown, no duplicate of A.
+            started = time.monotonic()
+            native_id, _state = await session.send_text("bb" * 16, "fast B")
+            assert native_id is not None
+            assert time.monotonic() - started < 5.0
+            # The pre-handoff cancel settled the durable fence retryable:
+            # no accepted row for A, nothing suppresses a later attempt.
+            await asyncio.sleep(0.2)
+            db = sqlite3.connect(str(tmp_path / ".medre-handoffs.sqlite"))
+            try:
+                rows = db.execute("SELECT status, error FROM handoffs").fetchall()
+            finally:
+                db.close()
+            # A's fence settled retryable with the distinct pre-handoff cancel
+            # fact; B's accepted row proves nothing suppressed the next attempt.
+            cancelled_rows = [
+                status
+                for status, error in rows
+                if error and "cancelled before native handoff" in error
+            ]
+            assert cancelled_rows
+            assert all(status == "retryable" for status in cancelled_rows)
+            assert any(status == "accepted" for status, _error in rows)
+        finally:
+            await session.stop(timeout=5.0)
+
+    async def test_late_success_after_cancel_preserves_channel(
+        self, scaled_constants, tmp_path
+    ) -> None:
+        """A cancel landing at/after handoff never surfaces false success.
+
+        The child ignores the cancellation event past discovery and hands off;
+        the parent swallows the late reply, keeps the channel healthy, still
+        correlates the native fact, and the next submit proceeds.
+        """
+        session = _session(delay=0.5, mode="ignorecancel", storage_path=str(tmp_path))
+        feedback = AsyncMock()
+        session.set_delivery_state_callback(feedback)
+        await session.start()
+        try:
+            slow = asyncio.ensure_future(
+                session.send_text(
+                    "aa" * 16,
+                    "uncertain A",
+                    delivery_context=_delivery_context("attempt-a", "channel-a"),
+                )
+            )
+            await asyncio.sleep(0.1)
+            slow.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
+            # The late Submitted reply is consumed silently; the channel stays
+            # usable and the next submit is neither suppressed nor duplicated.
+            native_id, _state = await session.send_text("bb" * 16, "fast B")
+            assert native_id is not None
+            assert await wait_until(lambda: feedback.await_count >= 1, timeout=3)
+        finally:
+            await session.stop(timeout=5.0)

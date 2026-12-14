@@ -54,6 +54,17 @@ class LxmfSessionError(LxmfError):
     """Raised when the LXMF session lifecycle encounters an error."""
 
 
+class LxmfSendCancelled(LxmfSendError):
+    """Cancelled before native handoff; no payload was submitted.
+
+    A retryable pre-handoff outcome: nothing reached the router, so a later
+    attempt can never duplicate this message.
+    """
+
+    def __init__(self, message: str = "Cancelled before native handoff") -> None:
+        super().__init__(message, transient=True)
+
+
 class LxmfHandoffUnknownError(LxmfSendError):
     """Native handoff may have occurred; automatic resubmission is unsafe.
 

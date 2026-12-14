@@ -141,6 +141,7 @@ from medre.adapters.lxmf.compat import HAS_LXMF, _require_lxmf
 from medre.adapters.lxmf.errors import (
     LxmfConnectionError,
     LxmfHandoffUnknownError,
+    LxmfSendCancelled,
     LxmfSendError,
 )
 from medre.config.adapters.lxmf import LxmfConfig
@@ -890,6 +891,7 @@ class LxmfSession:
         delivery_method: str | None = None,
         fields: dict[int, Any] | None = None,
         delivery_context: object | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> tuple[str | None, LxmfDeliveryState]:
         """Send a text message via the LXMF router.
 
@@ -954,6 +956,7 @@ class LxmfSession:
             delivery_method=delivery_method,
             fields=fields,
             delivery_context=delivery_context,
+            cancel_event=cancel_event,
         )
 
     # ------------------------------------------------------------------
@@ -1695,7 +1698,9 @@ class LxmfSession:
     # Outbound send (real)
     # ------------------------------------------------------------------
 
-    async def _destination_identity(self, rns: Any, destination: bytes) -> Any:
+    async def _destination_identity(
+        self, rns: Any, destination: bytes, cancel_event: asyncio.Event | None = None
+    ) -> Any:
         """Resolve a valid contact before any native message submission.
 
         Reticulum's cache can be empty or still converging after startup. Ask
@@ -1704,6 +1709,9 @@ class LxmfSession:
         envelope to resolve. Missing discovery is a retryable pre-handoff
         outcome; no message is constructed or handed to the router during
         this wait, so a later attempt can never duplicate the handoff.
+
+        A set *cancel_event* aborts only this wait (before any message
+        construction); pacing and a resolved handoff are never cancelled.
         """
         identity = rns.Identity.recall(destination)
         if identity is not None:
@@ -1712,9 +1720,14 @@ class LxmfSession:
             rns.Transport.request_path(destination)
             async with asyncio.timeout(_DESTINATION_DISCOVERY_TIMEOUT):
                 while identity is None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise LxmfSendCancelled()
                     await asyncio.sleep(0.05)
                     identity = rns.Identity.recall(destination)
         except asyncio.CancelledError:
+            raise
+        except LxmfSendCancelled:
+            self._diag.last_error = "Cancelled before native handoff"
             raise
         except Exception:
             self._diag.transient_delivery_failures += 1
@@ -1733,6 +1746,7 @@ class LxmfSession:
         delivery_method: str | None = None,
         fields: dict[int, Any] | None = None,
         delivery_context: object | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> tuple[str | None, LxmfDeliveryState]:
         """Send via the real LXMF router with bounded retry."""
         if self._router is None:
@@ -1785,7 +1799,9 @@ class LxmfSession:
             if self._config.message_delay_seconds > 0:
                 await asyncio.sleep(self._config.message_delay_seconds)
 
-            dest_identity = await self._destination_identity(RNS, dest_bytes)
+            dest_identity = await self._destination_identity(
+                RNS, dest_bytes, cancel_event=cancel_event
+            )
             last_exc: Exception | None = None
             for attempt in range(1, _SEND_MAX_RETRIES + 1):
                 try:

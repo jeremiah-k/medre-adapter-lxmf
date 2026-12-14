@@ -11,6 +11,7 @@ from medre.adapters.lxmf.errors import (
     LxmfSendError,
 )
 from medre.adapters.lxmf.worker_protocol import (
+    Cancel,
     DeliveryUpdate,
     Failed,
     Inbound,
@@ -112,6 +113,30 @@ class WorkerChannel:
             raise
         except Exception:
             self._fail("Native worker channel failed or exceeded its event capacity")
+
+    def take_pending(self, request_id: str) -> asyncio.Future[Response] | None:
+        """Hand an in-flight request's future to an abandoned-exchange waiter.
+
+        The future stays pending and owned by the read loop, so the child's
+        late reply resolves it normally instead of a protocol failure.
+        """
+        return self._pending.get(request_id)
+
+    def drop_pending(self, request_id: str) -> None:
+        """Forget one settled request the parent no longer waits for."""
+        self._pending.pop(request_id, None)
+
+    async def send_cancel(self, request_id: str) -> None:
+        """Best-effort Cancel write; a dead channel makes it a no-op."""
+        if not self.connected:
+            return
+        frame = encode(Cancel(request_id))
+        async with self._write_lock:
+            if not self.connected:
+                return
+            assert self._process.stdin is not None
+            self._process.stdin.write(frame)
+            await self._process.stdin.drain()
 
     async def exchange(self, request: Request, *, timeout: float) -> Response:
         """Submit once; preserve uncertainty after bytes cross the private pipe."""

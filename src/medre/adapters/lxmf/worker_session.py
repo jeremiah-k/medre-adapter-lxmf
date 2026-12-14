@@ -331,31 +331,35 @@ class WorkerSession:
                 transient=False,
             )
         entered_exchange = False
+        request_id = uuid.uuid4().hex
+        lock_held = False
         try:
             # The child processes Submits serially. Keep queueing outside
             # the exchange deadline so ordinary fan-out cannot kill the worker.
-            async with self._submit_lock:
-                entered_exchange = True
-                response = await worker.channel.exchange(
-                    Submit(
-                        uuid.uuid4().hex,
-                        operation_id,
-                        destination_hash,
-                        content,
-                        title,
-                        delivery_method,
-                        fields,
-                    ),
-                    timeout=_submit_exchange_timeout(
-                        self._config.message_delay_seconds
-                    ),
-                )
+            await self._submit_lock.acquire()
+            lock_held = True
+            entered_exchange = True
+            response = await worker.channel.exchange(
+                Submit(
+                    request_id,
+                    operation_id,
+                    destination_hash,
+                    content,
+                    title,
+                    delivery_method,
+                    fields,
+                ),
+                timeout=_submit_exchange_timeout(self._config.message_delay_seconds),
+            )
+            self._submit_lock.release()
+            lock_held = False
             if isinstance(response, SubmitFailed):
                 if response.category == "unknown":
                     raise LxmfHandoffUnknownError(response.error)
                 self._contexts.pop(operation_id, None)
                 raise LxmfSendError(
-                    response.error, transient=response.category == "transient"
+                    response.error,
+                    transient=response.category in ("transient", "cancelled"),
                 )
             if not isinstance(response, Submitted):
                 worker.channel._fail(
@@ -379,6 +383,13 @@ class WorkerSession:
                 and self._contexts.get(operation_id) is record
             ):
                 self._contexts.pop(operation_id, None)
+            if entered_exchange and lock_held:
+                # The frame crossed the pipe: coordinate a best-effort
+                # pre-handoff cancellation and keep the submit fence held
+                # until the child settles, so the next submit's exchange
+                # deadline never runs while the child is still occupied.
+                self._hand_off_cancelled_exchange(worker, request_id, operation_id)
+                lock_held = False
             raise
         except WorkerProtocolError:
             self._contexts.pop(operation_id, None)
@@ -391,6 +402,62 @@ class WorkerSession:
         except LxmfSendError:
             self._contexts.pop(operation_id, None)
             raise
+        finally:
+            if lock_held:
+                self._submit_lock.release()
+
+    def _hand_off_cancelled_exchange(
+        self, worker: Any, request_id: str, operation_id: str
+    ) -> None:
+        """Coordinate one abandoned exchange without blocking its caller.
+
+        A detached settlement task writes the best-effort Cancel, awaits the
+        child's late reply (cancelled or — when the cancellation landed past
+        discovery — an honest Submitted fact), records the native identity
+        for exact-attempt correlation, and only then releases the submit
+        fence. It never surfaces a return value: the caller was cancelled.
+        """
+        task = asyncio.create_task(
+            self._settle_cancelled_exchange(worker, request_id, operation_id),
+            name=f"lxmf-submit-settlement-{request_id}",
+        )
+        self._consumers.append(task)
+        task.add_done_callback(self._on_settlement_done)
+
+    def _on_settlement_done(self, task: asyncio.Task[None]) -> None:
+        """Reap one settlement task without raising into the event loop."""
+        if task in self._consumers:
+            self._consumers.remove(task)
+        if not task.cancelled() and task.exception() is not None:
+            task.exception()
+
+    async def _settle_cancelled_exchange(
+        self, worker: Any, request_id: str, operation_id: str
+    ) -> None:
+        try:
+            channel = worker.channel
+            if channel is not None:
+                try:
+                    await channel.send_cancel(request_id)
+                except Exception:
+                    pass
+                future = channel.take_pending(request_id)
+                if future is not None:
+                    try:
+                        reply = await asyncio.shield(future)
+                        if isinstance(reply, Submitted):
+                            # The cancellation landed past discovery and the
+                            # child handed off: keep the exact-attempt fact
+                            # for late terminal correlation, surface nothing.
+                            record = self._contexts.get(operation_id)
+                            if record is not None and record.native_id is None:
+                                record.native_id = reply.native_message_id
+                    except asyncio.CancelledError:
+                        pass
+                    finally:
+                        channel.drop_pending(request_id)
+        finally:
+            self._submit_lock.release()
 
     async def refresh(self) -> None:
         """Refresh local diagnostics only when explicitly requested by a caller."""

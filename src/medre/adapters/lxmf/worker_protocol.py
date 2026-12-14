@@ -77,11 +77,21 @@ class Submitted(
 class SubmitFailed(
     msgspec.Struct, tag="submit_failed", frozen=True, forbid_unknown_fields=True
 ):
-    """Distinguish known pre-handoff failure from an uncertain native outcome."""
+    """Distinguish known pre-handoff failure from an uncertain native outcome.
+
+    ``cancelled`` marks a caller-abandoned request the child aborted before
+    any native payload submission — retryable, with no handoff to reconcile.
+    """
 
     request_id: RequestId
-    category: Literal["transient", "permanent", "unknown"]
+    category: Literal["transient", "permanent", "unknown", "cancelled"]
     error: str
+
+
+class Cancel(msgspec.Struct, tag="cancel", frozen=True, forbid_unknown_fields=True):
+    """Best-effort abort of one in-flight Submit before its native handoff."""
+
+    request_id: RequestId
 
 
 class GetStatus(
@@ -115,7 +125,7 @@ class DeliveryUpdate(
     state: Literal["delivered", "failed", "rejected", "cancelled"]
 
 
-Request: TypeAlias = Submit | GetStatus
+Request: TypeAlias = Submit | GetStatus | Cancel
 Response: TypeAlias = Submitted | SubmitFailed | Status
 NativeEvent: TypeAlias = Inbound | DeliveryUpdate
 Message: TypeAlias = (

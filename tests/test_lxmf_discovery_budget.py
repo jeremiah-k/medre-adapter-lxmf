@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from test_lxmf_session import _make_config, _make_session
 
-from medre.adapters.lxmf.errors import LxmfSendError
+from medre.adapters.lxmf.errors import LxmfSendCancelled, LxmfSendError
 
 _DISCOVERY_ATTR = "medre.adapters.lxmf.session._DESTINATION_DISCOVERY_TIMEOUT"
 
@@ -51,12 +51,21 @@ class _RecallSchedule:
         return self.identity
 
 
-async def _send_once(monkeypatch, *, recall_schedule, budget: float):
+async def _send_once(
+    monkeypatch,
+    *,
+    recall_schedule,
+    budget: float,
+    cancel_event=None,
+    delay: float = 0.0,
+):
     """Drive one real-mode ``_send_real`` and return (session, mocks, exc, result)."""
     monkeypatch.setattr(_DISCOVERY_ATTR, budget)
     session = _make_session(connection_type="fake")
     await session.start()
-    session._config = _make_config(connection_type="reticulum", message_delay_seconds=0)
+    session._config = _make_config(
+        connection_type="reticulum", message_delay_seconds=delay
+    )
     session._diag.connected = True
     session._delivery_destination = MagicMock()
 
@@ -79,6 +88,7 @@ async def _send_once(monkeypatch, *, recall_schedule, budget: float):
             result = await session._send_real(
                 destination_hash="ab" * 16,
                 content="cold path message",
+                cancel_event=cancel_event,
             )
         except BaseException as raised:
             exc = raised
@@ -204,3 +214,61 @@ class TestColdDiscoveryBudget:
         mock_router.handle_outbound.assert_not_called()
         assert session._outbound_deliveries == {}
         await session.stop()
+
+    async def test_cancel_event_aborts_discovery_without_handoff(
+        self, monkeypatch
+    ) -> None:
+        """A cancellation event aborts only the discovery wait, never a handoff."""
+        schedule = _RecallSchedule(calls_before_identity=None)  # never resolves
+        cancel_event = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.15, cancel_event.set)
+        session, mock_rns, mock_router, exc, result, elapsed = await _send_once(
+            monkeypatch,
+            recall_schedule=schedule,
+            budget=5.0,
+            cancel_event=cancel_event,
+        )
+        assert isinstance(exc, LxmfSendCancelled)
+        assert exc.transient is True
+        assert elapsed < 1.0
+        mock_rns.Transport.request_path.assert_called_once()
+        mock_router.handle_outbound.assert_not_called()
+        assert session._outbound_deliveries == {}
+
+    async def test_cancel_event_after_resolution_is_a_noop(self, monkeypatch) -> None:
+        """A cancel landing after discovery resolved never aborts the handoff."""
+        schedule = _RecallSchedule(calls_before_identity=0)  # immediate identity
+        cancel_event = asyncio.Event()
+        cancel_event.set()
+        session, mock_rns, mock_router, exc, result, elapsed = await _send_once(
+            monkeypatch,
+            recall_schedule=schedule,
+            budget=5.0,
+            cancel_event=cancel_event,
+        )
+        assert exc is None
+        native_id, _state = result  # type: ignore[misc]
+        assert native_id is not None
+        assert mock_router.handle_outbound.call_count == 1
+
+    async def test_pacing_survives_a_preset_cancellation_event(
+        self, monkeypatch
+    ) -> None:
+        """Cancellation aborts discovery only; the pacing delay runs in full."""
+        schedule = _RecallSchedule(calls_before_identity=None)  # never resolves
+        cancel_event = asyncio.Event()
+        cancel_event.set()
+        session, mock_rns, mock_router, exc, elapsed = (None,) * 5
+        session, mock_rns, mock_router, exc, _result, elapsed = await _send_once(
+            monkeypatch,
+            recall_schedule=schedule,
+            budget=5.0,
+            cancel_event=cancel_event,
+            delay=0.5,
+        )
+        assert isinstance(exc, LxmfSendCancelled)
+        # The pacing sleep completed before the discovery abort.
+        assert elapsed >= 0.45
+        assert elapsed < 5.0
+        mock_rns.Transport.request_path.assert_called_once()
+        mock_router.handle_outbound.assert_not_called()

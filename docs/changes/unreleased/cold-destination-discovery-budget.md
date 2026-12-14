@@ -13,8 +13,19 @@ Idempotency is unchanged: discovery still completes before any message is
 constructed, and an exchange timeout still means a genuinely stalled child
 (`LxmfHandoffUnknownError`, never an automatic duplicate send).
 
+A caller-abandoned submit is now coordinated over the private pipe: the
+parent writes a best-effort `Cancel` frame and keeps the submit fence
+until the child settles, the child aborts only the discovery wait (a
+cancellation landing at or after the synchronous handoff keeps the
+uncertain-handoff semantics), and a pre-handoff cancellation settles the
+durable journal retryable under a distinct `cancelled` reply category.
+The next outbound message therefore starts its own exchange deadline only
+after an abandoned one settled, and is never poisoned by a false
+handoff-unknown.
+
 Operator-visible trade-off: a destination that never resolves now holds
 each outbound message for up to roughly three minutes before its
-pre-handoff failure, instead of ten seconds. Later messages to a warm
-destination are unaffected, and inbound delivery never waits behind this
-budget.
+pre-handoff failure, instead of ten seconds. A destination whose identity
+is already cached skips its own discovery wait entirely, but messages that
+were admitted earlier still queue behind an unresolved destination and wait
+for it to settle. Inbound delivery never waits behind this budget.
