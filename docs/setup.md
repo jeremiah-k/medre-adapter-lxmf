@@ -238,7 +238,7 @@ observation semantics are described in the
 | `default_channel`           | `0`                | Legacy radio-channel index carried in the validated config; not read by the LXMF runtime | Leave at the default                                               |
 | `message_delay_seconds`     | `0.5`              | Minimum spacing between outbound messages                                                | Pacing on slow links                                               |
 | `origin_label`              | empty              | Prefix identifying this origin on the other side                                         | Labeling in mixed bridges                                          |
-| `relay_prefix`              | empty              | Custom rendering template for relayed text                                               | Custom presentation                                                |
+| `relay_prefix`              | unset              | Custom rendering template for relayed text                                               | Custom presentation                                                |
 
 ### Delivery Mode Semantics
 
