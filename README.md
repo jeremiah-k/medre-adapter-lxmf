@@ -2,7 +2,7 @@
 
 The LXMF adapter for MEDRE.
 
-Use the [LXMF setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/lxmf.md) to prepare and test the connection.
+Use the [LXMF setup guide](docs/setup.md) to prepare and test the connection.
 
 ## Install
 
@@ -42,8 +42,7 @@ routes: {}
 
 Add another adapter instance, then build routes with guided configuration.
 For identity handling, every option, environment overrides, and
-troubleshooting, see the
-[LXMF setup guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/lxmf.md).
+troubleshooting, see the [LXMF setup guide](docs/setup.md).
 
 ## Verify
 
@@ -53,10 +52,8 @@ Confirm the installed adapter and the saved configuration resolve:
 medre adapters check --config connections.yaml
 ```
 
-The setup guide's
-[Verify](https://github.com/jeremiah-k/medre/blob/main/docs/ops/transport-setup/lxmf.md#verify)
-section shows the config check, health semantics, and first-contact path
-discovery timing.
+The setup guide's [Verify](docs/setup.md#verify) section shows the config
+check, health semantics, and first-contact path discovery timing.
 
 ## Using an existing Reticulum setup
 
