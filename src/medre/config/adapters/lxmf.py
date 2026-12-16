@@ -20,7 +20,7 @@ Connection types
 All non-fake modes require the ``lxmf`` optional dependency at runtime.
 :meth:`validate` checks shape only; :class:`~medre.adapters.lxmf.adapter.LxmfAdapter.start`
 raises :class:`~medre.adapters.lxmf.errors.LxmfConnectionError` when the
-SDK is unavailable or production connectivity is not yet implemented.
+SDK is unavailable or the session fails to start.
 """
 
 from __future__ import annotations
@@ -92,15 +92,23 @@ class LxmfConfig:
         Optional 16-byte LXMF propagation-node destination hash encoded as
         32 hexadecimal characters. Required when real-mode default delivery
         is ``"propagated"``.
+    origin_label:
+        Optional label identifying this adapter as a message origin in
+        cross-transport relay attribution. A non-empty label renders as
+        ``/{origin_label}`` after the sender in composed relay prefixes;
+        an empty string (the default) renders no label.
     default_channel:
-        Default radio channel index for outbound messages.
+        Legacy radio-channel index. The field is accepted and validated
+        for stored-config compatibility, but the LXMF runtime never
+        reads it; leave it at the default ``0``.
     message_delay_seconds:
         Minimum delay between outbound messages (pacing).
     metadata_embedding:
-        Whether to embed MEDRE metadata envelopes in LXMF fields.
-        Envelopes contain provenance data only (event IDs, adapter
-        names, relation metadata).  No private keys or secrets are
-        ever embedded.
+        Whether to embed MEDRE metadata envelopes in the LXMF fields
+        of messages this adapter sends.  Envelopes contain provenance
+        data only (event IDs, adapter names, relation metadata).  No
+        private keys or secrets are ever embedded.  Disable it for
+        interop experiments with plain LXMF clients.
     identity_path:
         Path to a Reticulum identity file.  Required for non-fake
         connection types if the identity is not auto-generated.
