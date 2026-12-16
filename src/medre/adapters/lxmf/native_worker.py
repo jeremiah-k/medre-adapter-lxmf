@@ -366,6 +366,9 @@ async def _run(stream: BinaryIO) -> None:
                 )
             elif isinstance(command, Cancel):
                 if submit_task is not None and command.request_id == in_flight_request:
+                    # The event is created with the submit task and retired
+                    # with it, so an in-flight request always owns one.
+                    assert cancel_event is not None
                     cancel_event.set()
                 # A stale or unknown Cancel needs no reply: its parent has
                 # already abandoned the request and swallows any late frame.
