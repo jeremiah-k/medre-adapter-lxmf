@@ -48,13 +48,10 @@ cancelled messages return promptly along with delivered and failed messages.
 # https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md
 
 # Configure a Reticulum transport (AutoInterface for LAN is default)
-# Set the adapter connection type to reticulum
-export MEDRE_ADAPTER__LXMF_SENDER__TRANSPORT=lxmf
-export MEDRE_ADAPTER__LXMF_SENDER__ADAPTER_KIND=real
-export MEDRE_ADAPTER__LXMF_SENDER__CONNECTION_TYPE=reticulum
-export MEDRE_ADAPTER__LXMF_SENDER__STORAGE_PATH=/private/medre/lxmf/sender
-export MEDRE_ADAPTER__LXMF_SENDER__IDENTITY_PATH=/safe/path/sender.identity
-export MEDRE_ADAPTER__LXMF_SENDER__DISPLAY_NAME=sender
+export LXMF_CONNECTION_TYPE=reticulum
+export LXMF_IDENTITY_PATH=/safe/path/sender.identity
+export LXMF_STORAGE_PATH=/private/medre/lxmf/sender
+# export LXMF_LIVE_SEND=1  # opt in to real outbound send tests
 
 pytest tests/test_lxmf_live.py -m live -v
 ```
