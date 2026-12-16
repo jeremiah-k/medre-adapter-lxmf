@@ -174,8 +174,14 @@ async def test_relation_hints_follow_delivery_strategy(strategy):
 
 
 async def test_disabled_embedding_omits_context():
-    """Respect the metadata switch even when source attribution is available."""
-    result = await renderer(metadata_embedding=False).render(
+    """Respect the target config's metadata switch even when attribution is available."""
+    result = await renderer(
+        configs={
+            "lxmf-out": LxmfConfig(
+                adapter_id="lxmf-out", relay_prefix="", metadata_embedding=False
+            )
+        },
+    ).render(
         source_event(),
         RenderingContext(
             target_adapter="lxmf-out",

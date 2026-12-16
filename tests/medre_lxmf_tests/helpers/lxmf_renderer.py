@@ -21,9 +21,9 @@ def lxmf_renderer_with_prefix(
         adapter_id=target_adapter,
         connection_type="fake",
         relay_prefix=prefix,
+        metadata_embedding=metadata_embedding,
     )
     return LxmfRenderer(
-        metadata_embedding=metadata_embedding,
         configs={target_adapter: config},
         source_attribution=dict(source_attribution or {}),
     )

@@ -218,10 +218,10 @@ async def test_composed_attribution_counts_toward_native_packet_budget(
     from medre.config.adapters.lxmf import LxmfConfig
 
     lxmf, rns = _load_sdks()
-    config = LxmfConfig(adapter_id="lxmf-contract", relay_prefix=prefix)
-    renderer = LxmfRenderer(
-        configs={config.adapter_id: config}, metadata_embedding=False
+    config = LxmfConfig(
+        adapter_id="lxmf-contract", relay_prefix=prefix, metadata_embedding=False
     )
+    renderer = LxmfRenderer(configs={config.adapter_id: config})
     body = "x" * 280
     result = await renderer.render(
         replace(sample_event, payload={"text": body}),

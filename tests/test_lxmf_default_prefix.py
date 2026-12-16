@@ -283,7 +283,11 @@ async def test_title_only_message_does_not_gain_attribution_content(
 
 
 async def test_composed_attribution_without_metadata_embedding(renderer: LxmfRenderer):
-    renderer = LxmfRenderer(metadata_embedding=False, configs=renderer._configs)
+    disabled = {
+        target: replace(config, metadata_embedding=False)
+        for target, config in renderer._configs.items()
+    }
+    renderer = LxmfRenderer(configs=disabled)
     result = await _render(renderer)
     assert result.payload["content"] == "[MA] Sam Lakes: Hello from Matrix"
     assert result.payload["fields"] == {}
