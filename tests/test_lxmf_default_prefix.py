@@ -322,3 +322,10 @@ async def test_unusable_sender_leaves_no_prefix_metadata(renderer, monkeypatch):
     result = await _render(renderer)
     assert result.payload["content"] == "Hello from Matrix"
     assert not any(key.startswith("relay_prefix_") for key in result.metadata)
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+async def test_invalid_embedding_switch_refuses_rendering(renderer, value):
+    renderer = LxmfRenderer(configs={TARGET: SimpleNamespace(metadata_embedding=value)})
+    with pytest.raises(ValueError, match="metadata_embedding must be a boolean"):
+        await _render(renderer)

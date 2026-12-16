@@ -362,17 +362,13 @@ class LxmfRenderer:
         bool
             Whether the MEDRE metadata envelope is embedded.
         """
-        if self._configs:
-            adapter_config = self._configs.get(ctx.target_adapter)
-            if adapter_config is not None:
-                return bool(
-                    getattr(
-                        adapter_config,
-                        "metadata_embedding",
-                        self._metadata_embedding,
-                    )
-                )
-        return self._metadata_embedding
+        adapter_config = self._configs.get(ctx.target_adapter)
+        enabled = getattr(
+            adapter_config, "metadata_embedding", self._metadata_embedding
+        )
+        if not isinstance(enabled, bool):
+            raise ValueError("metadata_embedding must be a boolean")
+        return enabled
 
     def _extract_attribution_with_source(
         self,

@@ -11,7 +11,9 @@ The envelope retains its existing fields and schema version. Its additive contex
 is described in [lxmf-fields-envelope.schema.json](../schemas/lxmf-fields-envelope.schema.json).
 The context's fields follow core's bridge-context schema. Invalid context MUST be
 omitted without preventing message delivery. Disabling metadata embedding MUST
-omit the context along with the envelope. Text-only fallback MUST omit relations
+omit the context along with the envelope. The target instance's
+`metadata_embedding` setting MUST be a boolean; an ambiguous value MUST be
+rejected rather than coerced to an enabled setting. Text-only fallback MUST omit relations
 from both the existing envelope and the shared context.
 
 Inbound context MUST be normalized and retained under
