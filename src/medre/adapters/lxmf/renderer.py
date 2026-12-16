@@ -17,8 +17,10 @@ The renderer is initialised with an optional mapping of adapter IDs to
 :class:`~medre.config.adapters.lxmf.LxmfConfig` instances.  At render
 time the config for *ctx.target_adapter* is resolved from this mapping
 — the ``relay_prefix`` from the target adapter's config is used
-as the prefix template.  This allows multi-LXMF setups where each
-adapter has a different relay prefix.
+as the prefix template, and the target config's ``metadata_embedding``
+decides whether the MEDRE envelope is embedded.  This allows
+multi-LXMF setups where each adapter has a different relay prefix or
+embedding switch.
 
 Radio displays are constrained, so the label variables ``sender``,
 ``sender_short``, and ``origin_label`` additionally accept the shared
@@ -93,9 +95,10 @@ class LxmfRenderer:
     code points of the sender label (N >= 1).  A numeric suffix on an
     undeclared name is rejected during configuration validation and rendering.
 
-    When ``metadata_embedding`` is enabled (default), the renderer
-    embeds a MEDRE metadata envelope in the ``fields`` dict containing the
-    event ID, relations, and metadata keys.
+    The renderer embeds a MEDRE metadata envelope (event ID, relations,
+    and metadata keys) in the ``fields`` dict when the target adapter's
+    config enables ``metadata_embedding``.  The constructor flag is the
+    fallback for targets without a config and defaults to enabled.
 
     Selection is via the pipeline's platform registry.
 
@@ -110,7 +113,10 @@ class LxmfRenderer:
         objects.  Used to resolve ``origin_label`` for the source
         adapter when formatting relay prefixes.
     metadata_embedding:
-        Whether to embed MEDRE metadata envelopes in LXMF fields.
+        Fallback for whether to embed MEDRE metadata envelopes in LXMF
+        fields, applied when the target adapter has no config in
+        ``configs``; a resolved target config's ``metadata_embedding``
+        takes precedence.
     """
 
     name: str = "lxmf"
@@ -199,13 +205,14 @@ class LxmfRenderer:
         # relation data as both structured fields and inline text.
         fields: dict[int, Any] = {}
         prefix_template = self._resolve_prefix_template(ctx)
+        embed_metadata = self._resolve_metadata_embedding(ctx)
         attr = (
             self._extract_attribution_with_source(event, ctx)
-            if self._metadata_embedding or (text and prefix_template != "")
+            if embed_metadata or (text and prefix_template != "")
             else None
         )
 
-        if self._metadata_embedding:
+        if embed_metadata:
             meta_keys: dict[str, Any] = {}
             if event.metadata.native is not None:
                 meta_keys = dict(event.metadata.native.data)
@@ -337,6 +344,32 @@ class LxmfRenderer:
                 return getattr(adapter_config, "relay_prefix", None)
         return None
 
+    def _resolve_metadata_embedding(self, ctx: RenderingContext) -> bool:
+        """Resolve the MEDRE envelope switch for the target adapter.
+
+        Mirrors :meth:`_resolve_prefix_template`: a config found for
+        *ctx.target_adapter* decides via its ``metadata_embedding``;
+        the constructor flag applies when no config resolves for the
+        target.
+
+        Parameters
+        ----------
+        ctx:
+            Frozen rendering context with target adapter identity.
+
+        Returns
+        -------
+        bool
+            Whether the MEDRE metadata envelope is embedded.
+        """
+        adapter_config = self._configs.get(ctx.target_adapter)
+        enabled = getattr(
+            adapter_config, "metadata_embedding", self._metadata_embedding
+        )
+        if not isinstance(enabled, bool):
+            raise ValueError("metadata_embedding must be a boolean")
+        return enabled
+
     def _extract_attribution_with_source(
         self,
         event: CanonicalEvent,
@@ -397,7 +430,13 @@ def build_lxmf_renderer(
     all_runtime_configs: Mapping[str, Mapping[str, Any]],
     source_attribution: Mapping[str, Any],
 ) -> LxmfRenderer | None:
-    """Build the registered LXMF renderer for runtime assembly."""
+    """Build the registered LXMF renderer for runtime assembly.
+
+    Each enabled adapter's ``LxmfConfig`` is passed through unchanged,
+    so target-aware settings — ``relay_prefix`` and
+    ``metadata_embedding`` — resolve from the target adapter's config
+    at render time.
+    """
     del all_runtime_configs
     from medre.config.adapters.lxmf import LxmfConfig
 

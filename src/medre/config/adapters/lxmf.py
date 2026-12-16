@@ -334,10 +334,9 @@ class LxmfConfig:
                 f"got {type(self.origin_label).__name__}"
             )
 
-        # --- metadata_embedding safety ---
-        # metadata_embedding is a bool — no secrets can be embedded.
-        # LxmfFieldsHelper.embed_envelope explicitly documents that
-        # no private keys or secrets are embedded in envelopes.
+        # --- metadata_embedding ---
+        if not isinstance(self.metadata_embedding, bool):
+            raise LxmfConfigError("metadata_embedding must be a boolean")
 
         try:
             validate_relay_prefix(

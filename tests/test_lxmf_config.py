@@ -256,6 +256,12 @@ class TestLxmfConfigMetadataSafety:
         config = LxmfConfig(adapter_id="lxmf-1", metadata_embedding=False)
         assert config.validate().metadata_embedding is False
 
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, []])
+    def test_metadata_embedding_rejects_non_boolean(self, value) -> None:
+        config = LxmfConfig(adapter_id="lxmf-1", metadata_embedding=value)
+        with pytest.raises(ValueError, match="metadata_embedding must be a boolean"):
+            config.validate()
+
     def test_no_secret_fields_in_config(self) -> None:
         """Config fields do not contain private keys or secrets."""
         config = LxmfConfig(adapter_id="lxmf-1")
