@@ -118,9 +118,26 @@ Install the adapter:
 medre adapters install lxmf
 ```
 
-Save a private `connections.yaml` with one real instance. The common case
-needs the private storage path; Reticulum uses its default configuration
-locations when `reticulum_config_dir` is omitted (see [Options](#options)):
+Create the connection with the offline setup form. It writes a new private
+YAML and collects only the connection fields below: no SDK is imported, no
+runtime starts, and no provider or network is contacted:
+
+```bash
+medre config native --transport lxmf --adapter-id relay --output connections.yaml
+```
+
+The form prompts for `connection_type`, `identity_path`,
+`reticulum_config_dir`, `storage_path`, `display_name`,
+`default_delivery_method`, and, for propagated delivery,
+`outbound_propagation_node`. Options the form does not cover (`stamp_cost`,
+`announce_interval_seconds`, `message_delay_seconds`, `origin_label`,
+`relay_prefix`, and the rest of [Options](#options)) are set by editing the
+saved YAML afterwards.
+
+To write the file directly instead, save a private `connections.yaml` with
+one real instance. The common case needs the private storage path; Reticulum
+uses its default configuration locations when `reticulum_config_dir` is
+omitted (see [Options](#options)):
 
 ```yaml
 adapters:
@@ -131,8 +148,39 @@ adapters:
 routes: {}
 ```
 
-Add another adapter instance, then build routes with
-[guided configuration](https://github.com/jeremiah-k/medre/blob/main/docs/ops/guided-configuration.md).
+Routes connect two adapter instances, and `medre config bridge` refuses a
+file holding fewer than two enabled instances ("Two enabled adapter instances
+are required"). Every LXMF instance needs its own `storage_path`; two
+instances never share one private directory.
+
+Extend the draft with the same offline form. It reads the saved file and
+writes a new private YAML; the output path must not exist yet. Like the
+first draft, the form needs an interactive terminal:
+
+```bash
+medre config native --transport lxmf --adapter-id relay2 \
+  --config connections.yaml --output connections-2.yaml
+```
+
+To edit the file directly instead, add the second instance under
+`adapters.lxmf` in the saved YAML:
+
+```yaml
+adapters:
+  lxmf:
+    relay:
+      connection_type: reticulum
+      storage_path: /private/medre/lxmf/relay
+    relay2:
+      connection_type: reticulum
+      storage_path: /private/medre/lxmf/relay2
+routes: {}
+```
+
+Build routes with
+[guided configuration](https://github.com/jeremiah-k/medre/blob/main/docs/ops/guided-configuration.md)
+from the file that contains both instances; [Verify](#verify) runs the
+commands.
 
 ### Identity Setup
 
@@ -140,6 +188,9 @@ Reticulum identities are dual-keypair (X25519 for encryption, Ed25519 for signin
 
 #### Identity File
 
+MEDRE has no command that provisions identity material: leave `identity_path`
+unset and the native worker persists a dedicated identity under `storage_path`
+on first start, or prepare the identity file manually with Reticulum tooling.
 The identity file is a raw 64-byte private key — not encrypted, not wrapped, no metadata. Anyone with this file can impersonate the node and decrypt all messages. Treat it as a secret.
 
 ```python
@@ -156,18 +207,20 @@ if identity is None:
     raise RuntimeError("Failed to load identity")
 ```
 
-#### MEDRE Config (Connection)
+#### Connection Configuration
 
-```python
-from medre.config.adapters.lxmf import LxmfConfig
+The offline setup form collects these connection fields; the equivalent YAML
+keys in the saved private file are:
 
-config = LxmfConfig(
-    adapter_id="lxmf-alpha",
-    connection_type="reticulum",
-    storage_path="/path/to/private/lxmf-alpha",  # Required for real mode
-    # identity_path="/path/to/identity",  # Optional: defaults to private profile
-    display_name="MEDRE Alpha Node",
-)
+```yaml
+adapters:
+  lxmf:
+    relay:
+      connection_type: reticulum
+      storage_path: /private/medre/lxmf/relay
+      display_name: MEDRE Alpha Node
+      # Optional; the form can also reference an existing identity file:
+      # identity_path: /safe/path/identity
 ```
 
 `LxmfConfig.identity_path` is validated as a non-empty string when provided.
@@ -205,10 +258,21 @@ export MEDRE_ADAPTER__LXMF_SENDER__DISPLAY_NAME=sender
 
 ## Verify
 
-Check and run the bridge configuration saved by guided configuration:
+Check the file that holds both instances and the installed adapter. The form
+step above writes `connections-2.yaml`; pass the edited file itself when the
+second instance was added by hand:
 
 ```bash
-medre config check --config bridge.yaml
+medre config check --config connections-2.yaml
+medre adapters check --config connections-2.yaml
+```
+
+Build routes from that file with
+[guided configuration](https://github.com/jeremiah-k/medre/blob/main/docs/ops/guided-configuration.md);
+the pair step writes a separate bridge file:
+
+```bash
+medre config bridge --config connections-2.yaml --output bridge.yaml
 medre routes plan --config bridge.yaml
 medre run --config bridge.yaml
 ```
@@ -251,17 +315,19 @@ LXMF supports four delivery methods. The semantics are fundamentally asynchronou
 | PROPAGATED    | `0x03` | Delivered to propagation node. Node stores for recipient.       | Moderate. Delivery to node is reliable. Recipient syncs later.    | Minutes to hours           |
 | PAPER         | `0x05` | Encoded as QR code or `lxm://` URI. No network.                 | None. Physical delivery only.                                     | N/A                        |
 
-#### MEDRE Config — Delivery Method
+#### Delivery Method Configuration
 
-```python
-config = LxmfConfig(
-    adapter_id="lxmf-alpha",
-    connection_type="reticulum",
-    storage_path="/path/to/private/lxmf-alpha",
-    default_delivery_method="direct",  # direct | opportunistic | propagated | paper
-    # Required when selecting propagated delivery in real mode:
-    # outbound_propagation_node="0123456789abcdef0123456789abcdef",
-)
+The offline setup form prompts for both fields; the equivalent YAML keys are:
+
+```yaml
+adapters:
+  lxmf:
+    relay:
+      connection_type: reticulum
+      storage_path: /private/medre/lxmf/relay
+      default_delivery_method: direct # direct | opportunistic | propagated | paper
+      # Required when selecting propagated delivery in real mode:
+      # outbound_propagation_node: 0123456789abcdef0123456789abcdef
 ```
 
 For propagated delivery, configure the outbound LXMF propagation-node destination

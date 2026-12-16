@@ -40,9 +40,11 @@ adapters:
 routes: {}
 ```
 
-Add another adapter instance, then build routes with guided configuration.
-For identity handling, every option, environment overrides, and
-troubleshooting, see the [LXMF setup guide](docs/setup.md).
+Routes need two adapter instances: add a second one to the draft as the
+setup guide's [Set up](docs/setup.md#set-up) section shows, then build
+routes with guided configuration from the file that holds both. For identity
+handling, every option, environment overrides, and troubleshooting, see the
+[LXMF setup guide](docs/setup.md).
 
 ## Verify
 
@@ -76,7 +78,7 @@ An offline setup form collects these connection settings without starting a
 runtime, importing the transport SDKs, or contacting the network:
 
 ```bash
-medre config native --transport lxmf --adapter-id bot --output connection.yaml
+medre config native --transport lxmf --adapter-id bot --output connections.yaml
 ```
 
 The form writes a new private YAML file and collects configuration values only.
