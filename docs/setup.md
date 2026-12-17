@@ -462,6 +462,8 @@ idempotent session operations.
 
 ### See Also
 
+- [Bridge examples](../examples/README.md) — ready-to-edit configuration
+  templates pairing LXMF with the other transports
 - [LXMF live validation](dev/live-validation.md) — live smoke test procedures
 - [Diagnostics and
   evidence](https://github.com/jeremiah-k/medre/blob/main/docs/ops/diagnostics-and-evidence.md)

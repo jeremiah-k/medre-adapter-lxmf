@@ -3,6 +3,8 @@
 The LXMF adapter for MEDRE.
 
 Use the [LXMF setup guide](docs/setup.md) to prepare and test the connection.
+Complete bridge configuration templates pairing LXMF with the other adapters
+are in [examples/README.md](examples/README.md).
 
 ## Install
 
