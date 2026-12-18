@@ -255,6 +255,32 @@ class TestLxmfCodecFieldsEnvelope:
         assert stored["source_transport_id"] == "ef" * 16
         assert stored["lineage"] == ("evt-parent",)
 
+    def test_decode_attachment_fields_stay_out_of_canonical_content(self) -> None:
+        """Attachment payloads ride fields; canonical content stays text-only.
+
+        Provenance: synthetic scaffold — 0x05/0x06/0x07 attachment values
+        beside a MEDRE envelope exercise the decode path's content
+        boundary on an otherwise text-shaped packet.
+        """
+        codec = LxmfCodec("lxmf-1", _make_config())
+        envelope = {
+            "schema_version": 1,
+            "event_id": "evt-attach",
+            "relations": [],
+            "metadata_keys": [],
+        }
+        fields = {
+            0x05: [{"name": "file.txt", "size": 100}],
+            0x06: "image data",
+            0x07: "audio data",
+            0xFD: {"medre": envelope},
+        }
+        packet = _make_text_packet(content="see attached", fields=fields)
+        event = codec.decode(packet)
+        assert event.payload == {"body": "see attached", "portnum": "lxmf"}
+        assert event.metadata.custom["medre_envelope"]["event_id"] == "evt-attach"
+        assert event.relations == ()
+
 
 class TestLxmfCodecDeferredRelations:
     """Inbound relation reconstruction from fields envelope is now

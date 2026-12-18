@@ -541,3 +541,73 @@ def test_idle_cleanup_keeps_pending_direct_link_until_active() -> None:
     pending.teardown.assert_not_called()
     active.teardown.assert_called_once_with()
     assert router.direct_links == {b"pending": pending}
+
+
+def test_lxmf_field_constants_match_the_adapter_field_surface() -> None:
+    """Pin the SDK constants behind the adapter's field-key claims.
+
+    ``fields.py`` mirrors ``FIELD_FILE_ATTACHMENTS``/``FIELD_IMAGE``/
+    ``FIELD_AUDIO`` as its attachment detection keys, ``codec.py`` keeps
+    relations off ``FIELD_THREAD``, and the MEDRE envelope rides
+    ``FIELD_CUSTOM_META``.  An SDK constant renumbering must fail this
+    contract instead of silently re-scoping adapter detection.
+    """
+    lxmf, _ = _load_sdks()
+    from medre.adapters.lxmf import fields as lxmf_fields
+
+    assert lxmf.FIELD_FILE_ATTACHMENTS == 0x05
+    assert lxmf.FIELD_IMAGE == 0x06
+    assert lxmf.FIELD_AUDIO == 0x07
+    assert lxmf.FIELD_THREAD == 0x08
+    assert lxmf.FIELD_CUSTOM_META == 0xFD
+
+    assert lxmf_fields.FIELD_MEDRE_ENVELOPE == lxmf.FIELD_CUSTOM_META
+    assert lxmf_fields._ATTACHMENT_FIELD_KEYS == frozenset(
+        {lxmf.FIELD_FILE_ATTACHMENTS, lxmf.FIELD_IMAGE, lxmf.FIELD_AUDIO}
+    )
+    # The thread field carries native threading, not attachments; the
+    # adapter deliberately never reads or writes it — relations stay in
+    # the 0xFD envelope.
+    assert lxmf.FIELD_THREAD not in lxmf_fields._ATTACHMENT_FIELD_KEYS
+
+
+def test_lxmessage_pack_roundtrip_preserves_integer_field_keys() -> None:
+    """Integer field keys survive LXMessage packing and unpacking.
+
+    The adapter keys attachment detection (0x05/0x06/0x07), thread
+    claims (0x08) and the MEDRE envelope (0xFD) on raw integers;
+    the msgpack roundtrip through a packed LXMessage must not coerce
+    or drop those keys.
+    """
+    lxmf, rns = _load_sdks()
+    destination = _destination_stub(rns, 0x11)
+    destination.type = rns.Destination.SINGLE
+    source = _destination_stub(rns, 0x22)
+    source.sign = rns.Identity().sign
+
+    fields = {
+        lxmf.FIELD_FILE_ATTACHMENTS: [{"name": "medre.txt", "size": 4}],
+        lxmf.FIELD_IMAGE: "image-bytes",
+        lxmf.FIELD_AUDIO: "audio-bytes",
+        lxmf.FIELD_THREAD: {"reply": "thread-id"},
+        lxmf.FIELD_CUSTOM_META: {
+            "medre": {"schema_version": 1, "event_id": "sdk-roundtrip"}
+        },
+        "string_key": "string-value",
+    }
+    message = lxmf.LXMessage(
+        destination,
+        source,
+        "field-key-roundtrip",
+        fields=dict(fields),
+        desired_method=lxmf.LXMessage.OPPORTUNISTIC,
+    )
+    message.pack()
+
+    unpacked = lxmf.LXMessage.unpack_from_bytes(message.packed)
+    # Key types must survive exactly: five int keys (attachment keys, the
+    # thread field, the envelope key) plus the contrastive str key.  A
+    # msgpack side that coerces int keys to str (or drops them) fails here.
+    key_types = sorted(type(key).__name__ for key in unpacked.fields)
+    assert key_types == ["int"] * 5 + ["str"]
+    assert dict(unpacked.fields) == fields
