@@ -70,11 +70,14 @@ Keep MEDRE's LXMF identity and storage profile separate from another chat app's
 profile. Select the existing Reticulum configuration with `reticulum_config_dir`,
 or leave it unset to use the SDK's normal configuration discovery. Leaving
 `identity_path` unset lets MEDRE persist a dedicated identity in `storage_path`.
+
 Applications can share the network service without sharing their private keys,
 ratchets, or local message databases. Original relay senders are represented by
 MEDRE's configured attribution text and metadata, rather than separate native
-LXMF signing identities. Reply/thread relations use the text fallback described
-below; app-specific attachments and reactions are separate capabilities.
+LXMF signing identities.
+
+Reply/thread relations use the text fallback described below; app-specific
+attachments and reactions are separate capabilities.
 
 An offline setup form collects these connection settings without starting a
 runtime, importing the transport SDKs, or contacting the network:
@@ -105,10 +108,12 @@ The adapter uses the coupled LXMF and Reticulum SDK releases with network stamp
 enforcement enabled. New destinations may require substantial CPU time before
 the first announce. MEDRE starts the local worker without waiting for mining;
 with automatic announces enabled it requests an announce immediately, then at
-the configured interval. A healthy local worker is not proof of path discovery.
-Preserve the Reticulum profile (including its native `storage/stamps` cache)
-and the MEDRE endpoint identity across restarts. Do not lower network stamp
-requirements to accelerate first contact.
+the configured interval.
+
+A healthy local worker is not proof of path discovery. Preserve the Reticulum
+profile (including its native `storage/stamps` cache) and the MEDRE endpoint
+identity across restarts. Do not lower network stamp requirements to accelerate
+first contact.
 
 For discoverable interfaces on non-routing instances, explicitly configure the
 native Reticulum profile:
