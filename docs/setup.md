@@ -1,16 +1,19 @@
 # LXMF adapter setup
 
+Setting up and running the MEDRE LXMF adapter against a real Reticulum network.
+
 Install the adapter in the same environment as MEDRE using the
 [installation guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md).
 Activate a project environment before invoking CLI tools; persistent uv tools
 already expose `medre` on PATH. The adapter supplies both its SDK-free fake
 and its native SDK dependencies.
 
-Setting up and running the MEDRE LXMF adapter against a real Reticulum network.
+Fake mode is the default and recommended path for all development and testing.
+Real Reticulum connectivity is opt-in for live validation.
 
-Fake mode is the default and recommended path for all development and testing. Real Reticulum connectivity is opt-in for live validation.
-
-**LXMF is not connection-oriented.** There is no "connect to a server" step. Reticulum auto-discovers peers on configured interfaces. Path requests and announces handle routing automatically.
+**LXMF is not connection-oriented.** There is no "connect to a server" step.
+Reticulum auto-discovers peers on configured interfaces. Path requests and
+announces handle routing automatically.
 
 ## Before you begin
 
@@ -29,11 +32,17 @@ Fake mode is the default and recommended path for all development and testing. R
 
 #### What Is a Reticulum Network?
 
-A Reticulum network is one or more Reticulum instances that can reach each other via at least one shared interface. There is no central server, no broker, and no enrollment authority. A single instance with no peers is a valid Reticulum instance — it just cannot send or receive messages.
+A Reticulum network is one or more Reticulum instances that can reach each
+other via at least one shared interface. There is no central server, no broker,
+and no enrollment authority. A single instance with no peers is a valid
+Reticulum instance — it just cannot send or receive messages.
 
 #### Default Configuration
 
-On first run, Reticulum creates a default config at `~/.reticulum/config` with `AutoInterface` (IPv6 link-local multicast over UDP). This discovers other Reticulum nodes on the same LAN segment automatically. No IP infrastructure required.
+On first run, Reticulum creates a default config at `~/.reticulum/config` with
+`AutoInterface` (IPv6 link-local multicast over UDP). This discovers other
+Reticulum nodes on the same LAN segment automatically. No IP infrastructure
+required.
 
 #### Discovered Network Interfaces
 
@@ -57,9 +66,10 @@ When a non-transport Reticulum instance configures an interface with
 `discoverable = Yes`, set `static_transport_identity = Yes` explicitly in the
 native `[reticulum]` section. Without it RNS disables discoverability for a
 non-routing instance. This makes the advertising identity persist across
-process restarts without enabling transport routing. Reticulum owns this identity; it is separate from
-MEDRE's LXMF delivery identity. A discoverable non-transport instance still does
-not qualify for automatic attachment by other nodes under the transport filter.
+process restarts without enabling transport routing.
+Reticulum owns this identity; it is separate from MEDRE's LXMF delivery
+identity. A discoverable non-transport instance still does not qualify for
+automatic attachment by other nodes under the transport filter.
 
 #### Two-Node Minimum for Delivery Validation
 
@@ -70,7 +80,8 @@ not qualify for automatic attachment by other nodes under the transport filter.
 | Two machines, TCP           | One runs TCPServerInterface, other TCPClientInterface         | Low        |
 | Radio link                  | Both have RNode or compatible radio hardware                  | High       |
 
-**Simplest viable topology:** two machines on the same LAN with default AutoInterface configs.
+**Simplest viable topology:** two machines on the same LAN with default
+AutoInterface configs.
 
 #### Network stamp preparation
 
@@ -184,14 +195,17 @@ commands.
 
 ### Identity Setup
 
-Reticulum identities are dual-keypair (X25519 for encryption, Ed25519 for signing) derived from a single 64-byte private key.
+Reticulum identities are dual-keypair (X25519 for encryption, Ed25519 for
+signing) derived from a single 64-byte private key.
 
 #### Identity File
 
 MEDRE has no command that provisions identity material: leave `identity_path`
 unset and the native worker persists a dedicated identity under `storage_path`
 on first start, or prepare the identity file manually with Reticulum tooling.
-The identity file is a raw 64-byte private key — not encrypted, not wrapped, no metadata. Anyone with this file can impersonate the node and decrypt all messages. Treat it as a secret.
+The identity file is a raw 64-byte private key — not encrypted, not wrapped, no
+metadata. Anyone with this file can impersonate the node and decrypt all
+messages. Treat it as a secret.
 
 ```python
 import RNS
@@ -306,7 +320,8 @@ observation semantics are described in the
 
 ### Delivery Mode Semantics
 
-LXMF supports four delivery methods. The semantics are fundamentally asynchronous and store-and-forward.
+LXMF supports four delivery methods. The semantics are fundamentally
+asynchronous and store-and-forward.
 
 | Method        | Code   | Behavior                                                        | Reliability                                                       | Latency                    |
 | ------------- | ------ | --------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------- |
@@ -336,7 +351,8 @@ MEDRE will refuse a propagated handoff until one is configured. Native
 destination discovery is also required; a propagation node alone does not
 make an unobserved destination addressable.
 
-**DIRECT is the recommended default.** It provides the best reliability trade-off: link-based delivery with retries and proof receipts. However:
+**DIRECT is the recommended default.** It provides the best reliability
+trade-off: link-based delivery with retries and proof receipts. However:
 
 - Path discovery is asynchronous. No guarantee a path exists.
 - Link establishment takes time. First delivery to a new peer may take seconds to minutes.
@@ -354,7 +370,8 @@ The configured delivery method expresses the requested SDK method. It does not
 force an oversized encrypted message into one packet or suppress the SDK's
 fallback. DIRECT fallback preserves the body, title, and metadata.
 
-**PROPAGATED** is store-and-forward. The recipient must explicitly sync from the propagation node. Latency depends entirely on when the recipient checks in.
+**PROPAGATED** is store-and-forward. The recipient must explicitly sync from
+the propagation node. Latency depends entirely on when the recipient checks in.
 
 #### Retry and Observation Windows
 
