@@ -1,12 +1,12 @@
 # LXMF adapter setup
 
+Setting up and running the MEDRE LXMF adapter against a real Reticulum network.
+
 Install the adapter in the same environment as MEDRE using the
 [installation guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md).
 Activate a project environment before invoking CLI tools; persistent uv tools
 already expose `medre` on PATH. The adapter supplies both its SDK-free fake
 and its native SDK dependencies.
-
-Setting up and running the MEDRE LXMF adapter against a real Reticulum network.
 
 Fake mode is the default and recommended path for all development and testing.
 Real Reticulum connectivity is opt-in for live validation.
