@@ -83,6 +83,29 @@ class TestPacketClassifierText:
         result = cls.classify(packet)
         assert result["packet_id"] == "cd" * 32
 
+    def test_content_alongside_attachment_fields_stays_text(self) -> None:
+        """Content outranks attachment fields in classification.
+
+        Provenance: synthetic scaffold — attachment-keyed fields beside
+        text content exercise the content-vs-fields precedence path,
+        mirroring FIELD_FILE_ATTACHMENTS (0x05), FIELD_IMAGE (0x06) and
+        FIELD_AUDIO (0x07) values on an otherwise text-shaped packet.
+        """
+        cls = LxmfPacketClassifier()
+        packet = {
+            "content": "see attached",
+            "source_hash": "ab" * 16,
+            "message_id": "cd" * 32,
+            "fields": {
+                0x05: [{"name": "file.txt", "size": 100}],
+                0x06: "image data",
+                0x07: "audio data",
+            },
+        }
+        result = cls.classify(packet)
+        assert result["category"] == "text"
+        assert result["has_fields"] is True
+
 
 class TestPacketClassifierDirectMessage:
     """LXMF DM detection — always True."""
