@@ -159,22 +159,25 @@ adapters:
 routes: {}
 ```
 
-Routes connect two adapter instances, and `medre config bridge` refuses a
-file holding fewer than two enabled instances ("Two enabled adapter instances
-are required"). Every LXMF instance needs its own `storage_path`; two
-instances never share one private directory.
+Routes pair two **enabled** adapter instances in one file, and `medre config
+bridge` refuses a file holding fewer than two enabled instances ("Two enabled
+adapter instances are required"). The two instances need not both be LXMF:
+Reticulum already delivers LXMF between LXMF endpoints natively, so a
+production bridge pairs LXMF with another adapter. Ready-made pairing
+templates for Meshtastic, MeshCore, Matrix, XMPP, Chatmail, SimpleX Chat, and
+Bitchat live in [examples/README.md](../examples/README.md).
 
-Extend the draft with the same offline form. It reads the saved file and
-writes a new private YAML; the output path must not exist yet. Like the
-first draft, the form needs an interactive terminal:
+Extend the draft with the partner adapter using the same offline form. It
+reads the saved file and writes a new private YAML; the output path must not
+exist yet. Like the first draft, the form needs an interactive terminal:
 
 ```bash
-medre config native --transport lxmf --adapter-id relay2 \
+medre config native --transport meshcore --adapter-id meshcore_radio \
   --config connections.yaml --output connections-2.yaml
 ```
 
-To edit the file directly instead, add the second instance under
-`adapters.lxmf` in the saved YAML:
+To edit the file directly instead, add the partner instance under its own
+transport key in the saved YAML:
 
 ```yaml
 adapters:
@@ -182,11 +185,17 @@ adapters:
     relay:
       connection_type: reticulum
       storage_path: /private/medre/lxmf/relay
-    relay2:
-      connection_type: reticulum
-      storage_path: /private/medre/lxmf/relay2
+  meshcore:
+    meshcore_radio:
+      connection_type: tcp
+      host: 192.168.1.100
 routes: {}
 ```
+
+Two LXMF instances in one file remain an offline demonstration topology, a
+way to exercise guided route building without a second transport; they are
+not a production bridge. Every LXMF instance still needs its own
+`storage_path`; two instances never share one private directory.
 
 Build routes with
 [guided configuration](https://github.com/jeremiah-k/medre/blob/main/docs/ops/guided-configuration.md)
