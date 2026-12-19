@@ -88,23 +88,29 @@ def test_setup_guide_bridges_the_two_instance_draft() -> None:
     ), "The second-instance form step must write a new private file"
 
 
-def test_setup_guide_two_instance_example_has_distinct_storage() -> None:
-    """The hand-edited path must show instances that never share storage."""
+def test_setup_guide_pairing_example_pairs_lxmf_with_a_partner() -> None:
+    """The hand-edited path must pair LXMF with another adapter transport."""
     source = _DOC.read_text(encoding="utf-8")
     blocks = re.findall(r"```yaml\n(.*?)\n```", source, flags=re.DOTALL)
-    paired: list[dict] = []
+    pairings: list[dict] = []
     for block in blocks:
         document = parse_yaml_config(block, str(_DOC))
         adapters = document.get("adapters", {})
-        group = adapters.get("lxmf", {}) if isinstance(adapters, dict) else {}
-        if isinstance(group, dict) and len(group) >= 2:
-            paired.append(group)
-    assert paired, "Expected a two-instance LXMF YAML example"
-    for group in paired:
-        storages = [settings.get("storage_path") for settings in group.values()]
-        assert all(
-            isinstance(storage, str) and storage.strip() for storage in storages
-        ), "Each paired instance needs an explicit storage_path"
-        assert len(set(storages)) == len(
-            storages
-        ), "Two LXMF instances must not share one private storage directory"
+        if not isinstance(adapters, dict):
+            continue
+        lxmf = adapters.get("lxmf")
+        partners = [key for key in adapters if key != "lxmf"]
+        if isinstance(lxmf, dict) and lxmf and partners:
+            pairings.append(adapters)
+    assert pairings, "Expected an LXMF-plus-partner YAML pairing example"
+    for adapters in pairings:
+        for settings in adapters["lxmf"].values():
+            if not isinstance(settings, dict):
+                continue
+            storage = settings.get("storage_path")
+            assert (
+                isinstance(storage, str) and storage.strip()
+            ), "Native LXMF needs an explicit storage_path beside its partner"
+    assert (
+        "offline demonstration topology" in source
+    ), "Two LXMF instances may appear only as a labeled offline demonstration"

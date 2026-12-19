@@ -42,8 +42,13 @@ adapters:
 routes: {}
 ```
 
-Routes need two adapter instances: add a second one to the draft as the
-setup guide's [Set up](docs/setup.md#set-up) section shows, then build
+Routes pair two **enabled** adapter instances in one config file, and they
+need not both be LXMF: `medre config bridge` refuses a file holding fewer
+than two enabled instances, and Reticulum already delivers LXMF between LXMF
+endpoints natively, so a production bridge pairs this adapter with another
+transport. Add the partner instance to the draft as the setup guide's
+[Set up](docs/setup.md#set-up) section shows, or start from a ready-made
+pairing template in [examples/README.md](examples/README.md), then build
 routes with guided configuration from the file that holds both. For identity
 handling, every option, environment overrides, and troubleshooting, see the
 [LXMF setup guide](docs/setup.md).
