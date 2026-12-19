@@ -20,15 +20,23 @@ def _documented_commands() -> list[str]:
     return commands
 
 
-def _documented_lxmf_instances() -> list[dict]:
-    """Return every ``adapters.lxmf.<id>`` mapping shown in the setup guide."""
+def _documented_yaml_adapters() -> list[tuple[str, dict]]:
+    """Return each setup-guide YAML block beside its parsed adapters mapping."""
     source = _DOC.read_text(encoding="utf-8")
-    blocks = re.findall(r"```yaml\n(.*?)\n```", source, flags=re.DOTALL)
-    instances: list[dict] = []
-    for block in blocks:
+    documented: list[tuple[str, dict]] = []
+    for block in re.findall(r"```yaml\n(.*?)\n```", source, flags=re.DOTALL):
         document = parse_yaml_config(block, str(_DOC))
         adapters = document.get("adapters", {})
-        group = adapters.get("lxmf", {}) if isinstance(adapters, dict) else {}
+        if isinstance(adapters, dict):
+            documented.append((block, adapters))
+    return documented
+
+
+def _documented_lxmf_instances() -> list[dict]:
+    """Return every ``adapters.lxmf.<id>`` mapping shown in the setup guide."""
+    instances: list[dict] = []
+    for _, adapters in _documented_yaml_adapters():
+        group = adapters.get("lxmf", {})
         if not isinstance(group, dict):
             continue
         for settings in group.values():
@@ -88,23 +96,46 @@ def test_setup_guide_bridges_the_two_instance_draft() -> None:
     ), "The second-instance form step must write a new private file"
 
 
-def test_setup_guide_two_instance_example_has_distinct_storage() -> None:
-    """The hand-edited path must show instances that never share storage."""
-    source = _DOC.read_text(encoding="utf-8")
-    blocks = re.findall(r"```yaml\n(.*?)\n```", source, flags=re.DOTALL)
-    paired: list[dict] = []
-    for block in blocks:
-        document = parse_yaml_config(block, str(_DOC))
-        adapters = document.get("adapters", {})
-        group = adapters.get("lxmf", {}) if isinstance(adapters, dict) else {}
+def test_setup_guide_pairing_example_pairs_lxmf_with_a_partner() -> None:
+    """The hand-edited path must pair LXMF with another adapter transport."""
+    pairings: list[dict] = []
+    for _, adapters in _documented_yaml_adapters():
+        lxmf = adapters.get("lxmf")
+        partners = [key for key in adapters if key != "lxmf"]
+        if isinstance(lxmf, dict) and lxmf and partners:
+            pairings.append(adapters)
+    assert pairings, "Expected an LXMF-plus-partner YAML pairing example"
+    for adapters in pairings:
+        for settings in adapters["lxmf"].values():
+            if not isinstance(settings, dict):
+                continue
+            storage = settings.get("storage_path")
+            assert (
+                isinstance(storage, str) and storage.strip()
+            ), "Native LXMF needs an explicit storage_path beside its partner"
+
+
+def test_two_lxmf_instances_stay_a_labeled_offline_demonstration() -> None:
+    """Blocks holding two LXMF instances must label themselves and split storage."""
+    demonstrations: list[tuple[str, dict]] = []
+    for block, adapters in _documented_yaml_adapters():
+        group = adapters.get("lxmf", {})
         if isinstance(group, dict) and len(group) >= 2:
-            paired.append(group)
-    assert paired, "Expected a two-instance LXMF YAML example"
-    for group in paired:
-        storages = [settings.get("storage_path") for settings in group.values()]
-        assert all(
-            isinstance(storage, str) and storage.strip() for storage in storages
-        ), "Each paired instance needs an explicit storage_path"
+            demonstrations.append((block, group))
+    assert demonstrations, "Expected the labeled two-LXMF offline demonstration block"
+    for block, group in demonstrations:
+        storages: list[str] = []
+        for settings in group.values():
+            if not isinstance(settings, dict):
+                continue
+            storage = settings.get("storage_path")
+            assert (
+                isinstance(storage, str) and storage.strip()
+            ), "Every demonstrated LXMF instance needs an explicit storage_path"
+            storages.append(storage)
         assert len(set(storages)) == len(
             storages
-        ), "Two LXMF instances must not share one private storage directory"
+        ), "Two LXMF instances never share one private storage_path"
+        assert (
+            "offline demonstration topology" in block
+        ), "The two-LXMF block must carry the offline-demonstration label"
