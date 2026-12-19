@@ -16,8 +16,6 @@ uv tool install medre
 medre adapters install lxmf
 ```
 
-On Windows, the package-changing command prints a uv command to run **after**
-`medre.exe` exits, rather than replacing an executable still in use.
 Adapter installation defaults to package-index requirements; existing saved
 Git requests and catalogs are preserved. For fake smoke, guided route
 creation, locked uv deployment projects, private Git sources, local checkouts,
