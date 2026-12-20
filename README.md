@@ -1,6 +1,6 @@
 # medre-adapter-lxmf
 
-The LXMF adapter for MEDRE.
+The LXMF adapter for [MEDRE](https://github.com/jeremiah-k/medre).
 
 Use the [LXMF setup guide](docs/setup.md) to prepare and test the connection.
 Complete bridge configuration templates pairing LXMF with the other adapters
