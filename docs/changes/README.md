@@ -6,7 +6,9 @@ or coordinated-release notes may use descriptive filenames under `unreleased/`.
 
 The [0.1.0 release](https://github.com/jeremiah-k/medre-adapter-lxmf/releases/tag/0.1.0)
 is published. Its 23 individual notes are retained in
-[the release archive](releases/0.1.0/) as historical context. Later releases are recorded in the release index below.
+[the release archive](releases/0.1.0/) as historical context.
+The [cold-destination discovery budget](releases/0.3.3/cold-destination-discovery-budget.md)
+shipped in [0.3.3](https://github.com/jeremiah-k/medre-adapter-lxmf/releases/tag/0.3.3).
 
 See [published releases](https://github.com/jeremiah-k/medre-adapter-lxmf/releases) for the versioned release notes and artifacts.
 The local release archives, where present, are historical context, not a
