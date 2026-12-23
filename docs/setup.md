@@ -2,6 +2,9 @@
 
 Setting up and running the MEDRE LXMF adapter against a real Reticulum network.
 
+Ready-made bridge configuration templates pairing LXMF with the other
+transports are in [examples/README.md](../examples/README.md).
+
 Install the adapter in the same environment as MEDRE using the
 [installation guide](https://github.com/jeremiah-k/medre/blob/main/docs/ops/install.md).
 Activate a project environment before invoking CLI tools; persistent uv tools
