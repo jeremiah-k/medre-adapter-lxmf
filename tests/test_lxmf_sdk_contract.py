@@ -655,10 +655,11 @@ def test_lxmessage_pack_roundtrip_preserves_native_relation_fields() -> None:
 def test_lxmessage_pack_roundtrip_preserves_integer_field_keys() -> None:
     """Integer field keys survive LXMessage packing and unpacking.
 
-    The adapter keys attachment detection (0x05/0x06/0x07), thread
-    claims (0x08) and the MEDRE envelope (0xFD) on raw integers;
-    the msgpack roundtrip through a packed LXMessage must not coerce
-    or drop those keys.
+    The adapter keys attachment detection (0x05/0x06/0x07) and the MEDRE
+    envelope (0xFD) on raw integers; the SDK's native thread field (0x08)
+    is present in the test payload but not written by the adapter.  The
+    msgpack roundtrip through a packed LXMessage must not coerce or drop
+    those keys.
     """
     lxmf, rns = _load_sdks()
     destination = _destination_stub(rns, 0x11)
