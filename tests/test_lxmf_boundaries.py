@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import pytest
 from medre.core.contracts.adapter import AdapterPermanentError, AdapterSendError
 from medre.core.events import CanonicalEvent, EventMetadata
+from medre.core.events.canonical import EventRelation, NativeRef
 from medre.core.rendering.renderer import RenderingContext, RenderingResult
 
 from medre.adapters.fakes.lxmf import FakeLxmfAdapter
@@ -405,6 +406,46 @@ class TestLxmfRendererIsolation:
         )
         assert isinstance(result, RenderingResult)
         assert not isinstance(result, CanonicalEvent)
+
+    async def test_reply_relation_render_emits_no_native_relation_fields(self) -> None:
+        """A rendered reply keeps native relation fields out of LXMF fields."""
+        from medre.adapters.lxmf import fields as lxmf_fields
+
+        renderer = LxmfRenderer()
+        event = CanonicalEvent(
+            event_id="evt-reply",
+            event_kind="message.created",
+            schema_version=1,
+            timestamp=datetime.now(timezone.utc),
+            source_adapter="lxmf-1",
+            source_transport_id="ab" * 16,
+            source_channel_id=None,
+            parent_event_id=None,
+            lineage=(),
+            relations=(
+                EventRelation(
+                    relation_type="reply",
+                    target_event_id="evt-parent",
+                    target_native_ref=NativeRef(
+                        adapter="matrix",
+                        native_channel_id="!room:example.com",
+                        native_message_id="$orig-msg",
+                    ),
+                    key=None,
+                    fallback_text="a reply",
+                ),
+            ),
+            payload={"body": "test"},
+            metadata=EventMetadata(),
+        )
+        result = await renderer.render(
+            event,
+            RenderingContext(target_adapter="lxmf_node", delivery_strategy="direct"),
+        )
+        fields = result.payload["fields"]
+        assert isinstance(fields, dict)
+        assert set(fields) <= {lxmf_fields.FIELD_MEDRE_ENVELOPE}
+        assert not set(fields) & {0x08, 0x30, 0x31, 0x40, 0x41, 0x42}
 
 
 # ===================================================================
