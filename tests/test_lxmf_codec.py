@@ -327,6 +327,48 @@ class TestLxmfCodecNoReplyRelations:
         assert len(event.relations) == 0
 
 
+class TestLxmfCodecNativeRelationFields:
+    """Native LXMF relation fields stay out of canonical relations.
+
+    The adapter admits relations only from the MEDRE fields envelope
+    (0xFD); the pinned SDK's native reply, thread, reaction, comment and
+    continuation fields are neither read nor translated at ingress.
+    Pinning the boundary makes any future native relation admission a
+    deliberate contract change.
+    """
+
+    def test_native_relation_fields_beside_text_create_no_relations(self) -> None:
+        """Synthetic scaffold: native relation fields never decode as relations."""
+        codec = LxmfCodec("lxmf-1", _make_config())
+        parent_hash = bytes(range(32))
+        fields = {
+            0x08: bytes(range(32, 64)),
+            0x30: parent_hash,
+            0x31: b"quoted body",
+            0x40: {0x00: parent_hash, 0x01: "👍".encode()},
+            0x41: {0x00: parent_hash},
+            0x42: {0x00: parent_hash},
+        }
+        packet = _make_text_packet(content="native reply text", fields=fields)
+        event = codec.decode(packet)
+        assert event.payload == {"body": "native reply text", "portnum": "lxmf"}
+        assert event.relations == ()
+        assert "medre_envelope" not in event.metadata.custom
+        assert _lxmf_data(event)["has_fields"] is True
+
+    def test_native_reaction_only_packet_remains_unsupported(self) -> None:
+        """Synthetic scaffold: a contentless native reaction is not admitted."""
+        codec = LxmfCodec("lxmf-1", _make_config())
+        packet = {
+            "source_hash": "ab" * 16,
+            "message_id": "cd" * 32,
+            "content": "",
+            "fields": {0x40: {0x00: bytes(range(32)), 0x01: "👍".encode()}},
+        }
+        with pytest.raises(LxmfCodecError, match="unsupported"):
+            codec.decode(packet)
+
+
 class TestLxmfCodecErrors:
     """Error cases."""
 

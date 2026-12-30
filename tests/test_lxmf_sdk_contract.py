@@ -571,6 +571,87 @@ def test_lxmf_field_constants_match_the_adapter_field_surface() -> None:
     assert lxmf.FIELD_THREAD not in lxmf_fields._ATTACHMENT_FIELD_KEYS
 
 
+def test_lxmf_native_relation_field_constants_match_the_pinned_sdk() -> None:
+    """Pin the SDK's native relation and attachment-reference field surface.
+
+    The adapter carries relations only in its MEDRE fields envelope
+    (0xFD) and never reads or writes the SDK's native reply, thread,
+    reaction, comment or continuation fields.  Pinning these constants
+    freezes the wire vocabulary any future native relation work must map
+    from.  Per the pinned LXMF field table, FIELD_THREAD and
+    FIELD_REPLY_TO/REPLY_QUOTE carry bytes, while FIELD_REACTION,
+    FIELD_COMMENT and FIELD_CONTINUATION carry dicts keyed by the
+    corresponding integer index constants.
+    """
+    lxmf, _ = _load_sdks()
+    from medre.adapters.lxmf import fields as lxmf_fields
+
+    assert lxmf.FIELD_RNR_REFS == 0x0E
+    assert lxmf.FIELD_REPLY_TO == 0x30
+    assert lxmf.FIELD_REPLY_QUOTE == 0x31
+    assert lxmf.FIELD_REACTION == 0x40
+    assert lxmf.FIELD_COMMENT == 0x41
+    assert lxmf.FIELD_CONTINUATION == 0x42
+
+    assert lxmf.REACTION_TO == 0x00
+    assert lxmf.REACTION_CONTENT == 0x01
+    assert lxmf.COMMENT_FOR == 0x00
+    assert lxmf.CONTINUATION_OF == 0x00
+
+    native_relation_keys = {
+        lxmf.FIELD_THREAD,
+        lxmf.FIELD_REPLY_TO,
+        lxmf.FIELD_REPLY_QUOTE,
+        lxmf.FIELD_REACTION,
+        lxmf.FIELD_COMMENT,
+        lxmf.FIELD_CONTINUATION,
+    }
+    assert lxmf_fields._ATTACHMENT_FIELD_KEYS.isdisjoint(native_relation_keys)
+    assert lxmf.FIELD_RNR_REFS not in lxmf_fields._ATTACHMENT_FIELD_KEYS
+
+
+def test_lxmessage_pack_roundtrip_preserves_native_relation_fields() -> None:
+    """Native LXMF relation fields survive a real packed LXMessage.
+
+    Provenance: source-derived field keys and dict index constants from
+    the pinned LXMF field table; synthetic scaffold values matching the
+    documented payload types (32-byte hashes, UTF-8 quote and reaction
+    content).  The SDK carries these fields opaquely, so exact bytes and
+    integer-keyed nested maps must survive msgpack without coercion.
+    """
+    lxmf, rns = _load_sdks()
+    destination = _destination_stub(rns, 0x11)
+    destination.type = rns.Destination.SINGLE
+    source = _destination_stub(rns, 0x22)
+    source.sign = rns.Identity().sign
+
+    parent_hash = bytes(range(32))
+    fields = {
+        lxmf.FIELD_THREAD: bytes(range(32, 64)),
+        lxmf.FIELD_REPLY_TO: parent_hash,
+        lxmf.FIELD_REPLY_QUOTE: b"quoted body",
+        lxmf.FIELD_REACTION: {
+            lxmf.REACTION_TO: parent_hash,
+            lxmf.REACTION_CONTENT: "👍".encode(),
+        },
+        lxmf.FIELD_COMMENT: {lxmf.COMMENT_FOR: parent_hash},
+        lxmf.FIELD_CONTINUATION: {lxmf.CONTINUATION_OF: parent_hash},
+    }
+    message = lxmf.LXMessage(
+        destination,
+        source,
+        "native relation fields",
+        fields=dict(fields),
+        desired_method=lxmf.LXMessage.DIRECT,
+    )
+    message.pack()
+    unpacked = lxmf.LXMessage.unpack_from_bytes(message.packed)
+
+    assert unpacked.fields == fields
+    reaction = unpacked.fields[lxmf.FIELD_REACTION]
+    assert sorted(type(key).__name__ for key in reaction) == ["int", "int"]
+
+
 def test_lxmessage_pack_roundtrip_preserves_integer_field_keys() -> None:
     """Integer field keys survive LXMessage packing and unpacking.
 

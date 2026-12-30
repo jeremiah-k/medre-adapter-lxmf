@@ -334,6 +334,18 @@ class TestHasAttachment:
         fields = {0xFD: {"medre": {}}}
         assert LxmfFieldsHelper.has_attachment(fields) is False
 
+    def test_has_attachment_ignores_native_relation_fields(self) -> None:
+        """Native thread/reply/reaction fields are not attachment detection."""
+        fields = {
+            0x08: b"thread",
+            0x30: b"reply",
+            0x31: b"quote",
+            0x40: {0x00: b"target", 0x01: b"+1"},
+            0x41: {0x00: b"target"},
+            0x42: {0x00: b"target"},
+        }
+        assert LxmfFieldsHelper.has_attachment(fields) is False
+
     def test_has_attachment_empty(self) -> None:
         assert LxmfFieldsHelper.has_attachment({}) is False
 
